@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">BFC</string>
+    <string name="brand_tagline">Food Delivered. Smarter.</string>
+    <string name="brand_website">BFCpak.com</string>
+    <string name="currency_prefix">Rs.</string>
+    <string name="demo_data_notice">Demo catalogue &amp; illustrative prices</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_categories">Categories</string>
+    <string name="nav_offers">Offers</string>
+    <string name="nav_orders">Orders</string>
+    <string name="nav_profile">Profile</string>
+    <string name="cart_title">Your Cart</string>
+    <string name="special_offers_title">Special Offers</string>
+    <string name="special_offers_subtitle">Delicious Deals Just for You!</string>
+    <string name="add_to_cart">Add to Cart</string>
+    <string name="proceed_to_checkout">Proceed to Checkout</string>
+    <string name="place_order">Place Order</string>
+    <string name="login_title">Welcome to BFC</string>
+    <string name="login_subtitle">Sign in or create an account to place your order</string>
+    <string name="order_placed_title">Order Placed!</string>
+    <string name="order_placed_subtitle">Your order has been placed successfully.</string>
+</resources>

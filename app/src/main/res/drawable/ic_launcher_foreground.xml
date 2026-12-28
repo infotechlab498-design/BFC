@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Top cloche finial -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M54,28c2.76,0 5,2.24 5,5s-2.24,5 -5,5 -5,-2.24 -5,-5 2.24,-5 5,-5z" />
+    <!-- Cloche food dome -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M54,36c-14.36,0 -26,10.75 -26,24h52c0,-13.25 -11.64,-24 -26,-24z" />
+    <!-- Platter base -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M24,63h60c1.66,0 3,1.34 3,3s-1.34,3 -3,3h-60c-1.66,0 -3,-1.34 -3,-3s1.34,-3 3,-3z" />
+    <!-- Bold accent speed bar beneath platter -->
+    <path
+        android:fillColor="#FFFFB74D"
+        android:pathData="M34,73h40c1.38,0 2.5,1.12 2.5,2.5s-1.12,2.5 -2.5,2.5h-40c-1.38,0 -2.5,-1.12 -2.5,-2.5s1.12,-2.5 2.5,-2.5z" />
+</vector>

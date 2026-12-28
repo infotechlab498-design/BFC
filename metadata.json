@@ -1,0 +1,6 @@
+{
+  "name": "BFC",
+  "description": "Multi-merchant food ordering and delivery UI/UX prototype for Pakistan (BFCpak.com), paired with a complete Flutter/Dart implementation blueprint.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
