@@ -356,8 +356,10 @@ fun BfcProductCard(
           .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)),
       ) {
         BfcFoodPhoto(
-          resId = product.visualKind.drawableRes,
+          imageUrl = product.primaryImageUrl,
+          fallbackResId = product.visualKind.drawableRes,
           contentDescription = product.name,
+          targetSizePx = 420,
           modifier = Modifier.matchParentSize(),
         )
         val discount = product.discountPercent
@@ -415,7 +417,17 @@ fun BfcProductCard(
           modifier = Modifier.padding(end = 4.dp),
         )
         Text(
-          text = if (product.supportsHalfAndFull) "Half / Full • ${product.prepMinutes}" else product.prepMinutes,
+          text = when {
+            product.hasActiveVariants -> "${product.activeVariants.size} options • ${product.prepMinutes}"
+            product.supportsHalfAndFull -> {
+              val sizeText = listOfNotNull(
+                product.effectiveHalfLabel.takeIf { product.activeHalfPricePkr != null },
+                product.effectiveFullLabel.takeIf { product.activeFullPricePkr != null },
+              ).joinToString(" / ").ifBlank { "Half / Full" }
+              "$sizeText • ${product.prepMinutes}"
+            }
+            else -> product.prepMinutes
+          },
           style = MaterialTheme.typography.bodySmall,
           color = BfcMutedText,
           maxLines = 1,
@@ -429,7 +441,11 @@ fun BfcProductCard(
         ) {
           Column(modifier = Modifier.weight(1f)) {
             Text(
-              text = formatPkr(product.basePricePkr),
+              text = if (product.hasMultipleCustomerOptions) {
+                "From ${formatPkr(product.startingPricePkr)}"
+              } else {
+                formatPkr(product.startingPricePkr)
+              },
               style = MaterialTheme.typography.titleMedium,
               fontWeight = FontWeight.ExtraBold,
               color = BfcCharcoal,
@@ -449,7 +465,7 @@ fun BfcProductCard(
             modifier = Modifier
               .minimumInteractiveComponentSize()
               .clickable {
-                if (!product.supportsHalfAndFull) {
+                if (!product.hasMultipleCustomerOptions) {
                   recentlyAdded = true
                 }
                 onQuickAdd()

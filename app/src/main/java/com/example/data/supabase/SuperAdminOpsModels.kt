@@ -11,6 +11,10 @@ data class AdminOrderItemSnapshotDto(
   val size: String = "",
   val qty: Int = 1,
   @Json(name = "total_pkr") val totalPkr: Int = 0,
+  @Json(name = "pricing_mode") val pricingMode: String = "FIXED",
+  @Json(name = "variant_id") val variantId: String? = null,
+  @Json(name = "variant_label") val variantLabel: String? = null,
+  @Json(name = "size_measurement") val sizeMeasurement: String? = null,
 )
 
 @Immutable
@@ -43,6 +47,10 @@ data class AdminOrderRowDto(
   @Json(name = "reassignment_reason") val reassignmentReason: String? = null,
   @Json(name = "availability_hold_reason") val availabilityHoldReason: String? = null,
   @Json(name = "availability_hold_at") val availabilityHoldAt: String? = null,
+  @Json(name = "unpaid_risk_flag") val unpaidRiskFlag: Boolean = false,
+  @Json(name = "unpaid_risk_label") val unpaidRiskLabel: String? = null,
+  @Json(name = "provisional_merchant_warning") val provisionalMerchantWarning: String? = null,
+  @Json(name = "unpaid_risk_cleared_at") val unpaidRiskClearedAt: String? = null,
 )
 
 @Immutable

@@ -103,18 +103,95 @@ data class Product(
   val isBestSeller: Boolean = false,
   val badgeLabel: String? = null,
   val spiceLevel: Int = 0, // 0 = mild, 1 = medium, 2 = hot
+  val pricingMode: PricingMode = PricingMode.FIXED,
+  val halfLabel: String = "Half",
+  val fullLabel: String = "Full",
+  val isHalfActive: Boolean = true,
+  val isFullActive: Boolean = true,
+  val variants: List<ProductVariantOption> = emptyList(),
+  val primaryImageUrl: String? = null,
+  val galleryImages: List<ProductGalleryImage> = emptyList(),
+  val isCatalogVisible: Boolean = true,
+  val hasApprovedMerchantInArea: Boolean = true,
+  val merchantCohortKey: String? = null,
 ) {
+  val resolvedGalleryImages: List<ProductGalleryImage>
+    get() {
+      val ordered = galleryImages
+        .filter { !it.imageUrl.isNullOrBlank() || it.fallbackResId != null }
+        .sortedWith(compareByDescending<ProductGalleryImage> { it.isPrimary }.thenBy { it.sortOrder })
+        .distinctBy { it.imageUrl?.trim()?.lowercase() ?: it.id }
+      if (ordered.isNotEmpty()) return ordered
+      val fallback = visualKind.drawableRes
+      val url = primaryImageUrl?.trim()?.takeIf { it.isNotBlank() }
+      return listOf(
+        ProductGalleryImage(
+          id = "${id}_primary",
+          imageUrl = url,
+          fallbackResId = fallback,
+          isPrimary = true,
+          sortOrder = 0,
+        ),
+      )
+    }
+
+  val effectiveHalfLabel: String
+    get() = halfLabel.trim().ifBlank { "Half" }
+
+  val effectiveFullLabel: String
+    get() = fullLabel.trim().ifBlank { "Full" }
+
+  val activeHalfPricePkr: Int?
+    get() = if (isHalfActive) halfPricePkr else null
+
+  val activeFullPricePkr: Int?
+    get() = if (isFullActive) fullPricePkr else null
+
+  val activeVariants: List<ProductVariantOption>
+    get() = variants.sortedBy { it.sortOrder }
+
+  val hasActiveVariants: Boolean
+    get() = pricingMode == PricingMode.VARIANT && activeVariants.isNotEmpty()
+
   val supportsHalfAndFull: Boolean
-    get() = halfPricePkr != null && fullPricePkr != null
+    get() = !hasActiveVariants &&
+      (activeHalfPricePkr != null || activeFullPricePkr != null) &&
+      (pricingMode == PricingMode.HALF_FULL || (activeHalfPricePkr != null && activeFullPricePkr != null))
+
+  val startingPricePkr: Int
+    get() = when {
+      hasActiveVariants -> activeVariants.minOf { it.customerPriceIntPkr.coerceAtLeast(1) }
+      supportsHalfAndFull -> listOfNotNull(activeHalfPricePkr, activeFullPricePkr).minOrNull() ?: basePricePkr
+      else -> basePricePkr
+    }
+
+  val hasMultipleCustomerOptions: Boolean
+    get() = hasActiveVariants || listOfNotNull(activeHalfPricePkr, activeFullPricePkr).size >= 2
+
+  fun labelForSize(size: ProductSizeOption): String = when (size) {
+    ProductSizeOption.HALF -> effectiveHalfLabel
+    ProductSizeOption.FULL -> effectiveFullLabel
+    ProductSizeOption.STANDARD -> size.label
+  }
 
   fun priceForSize(size: ProductSizeOption): Int = when (size) {
-    ProductSizeOption.HALF -> halfPricePkr ?: basePricePkr
-    ProductSizeOption.FULL -> fullPricePkr ?: basePricePkr
-    ProductSizeOption.STANDARD -> basePricePkr
+    ProductSizeOption.HALF -> activeHalfPricePkr ?: basePricePkr
+    ProductSizeOption.FULL -> activeFullPricePkr ?: basePricePkr
+    ProductSizeOption.STANDARD -> when {
+      hasActiveVariants -> activeVariants.first().customerPriceIntPkr
+      pricingMode == PricingMode.HALF_FULL -> activeHalfPricePkr ?: activeFullPricePkr ?: basePricePkr
+      else -> basePricePkr
+    }
   }
 
   val defaultSize: ProductSizeOption
-    get() = if (supportsHalfAndFull) ProductSizeOption.HALF else ProductSizeOption.STANDARD
+    get() = when {
+      hasActiveVariants -> ProductSizeOption.STANDARD
+      activeHalfPricePkr != null && pricingMode == PricingMode.HALF_FULL -> ProductSizeOption.HALF
+      activeFullPricePkr != null && pricingMode == PricingMode.HALF_FULL -> ProductSizeOption.FULL
+      supportsHalfAndFull -> ProductSizeOption.HALF
+      else -> ProductSizeOption.STANDARD
+    }
 
   val discountPercent: Int?
     get() {
@@ -162,9 +239,26 @@ data class CartItem(
   val unitPricePkr: Int,
   val quantity: Int,
   val isOfferBundle: Boolean = false,
+  val dealId: String? = null,
+  val isMerchantDeal: Boolean = false,
+  val pricingMode: PricingMode = PricingMode.FIXED,
+  val variantId: String? = null,
+  val variantLabel: String? = null,
+  val sizeMeasurement: String? = null,
 ) {
   val lineTotalPkr: Int
     get() = unitPricePkr * quantity
+
+  val optionDisplayLabel: String
+    get() = buildString {
+      val primary = variantLabel?.takeIf { it.isNotBlank() } ?: size.label
+      append(primary)
+      val measure = sizeMeasurement?.takeIf { it.isNotBlank() }
+      if (measure != null && !primary.contains(measure, ignoreCase = true)) {
+        append(" • ")
+        append(measure)
+      }
+    }
 }
 
 enum class OrderStatus(
@@ -214,9 +308,21 @@ data class CustomerOrder(
   val dbOrderUuid: String? = null,
   val paymentStatus: String = "PENDING",
   val hasAssignedRider: Boolean = false,
+  val unpaidRiskFlag: Boolean = false,
+  val unpaidRiskLabel: String? = null,
+  val provisionalMerchantWarning: String? = null,
+  val unpaidRiskClearedAt: String? = null,
 ) {
   val isActive: Boolean
     get() = !status.isTerminal
+
+  val isWaitingForPaymentVerification: Boolean
+    get() = paymentMethod.equals("Prepaid", ignoreCase = true) && (
+      unpaidRiskFlag ||
+        paymentStatus.equals("AWAITING_PAYMENT", ignoreCase = true) ||
+        paymentStatus.equals("PENDING_VERIFICATION", ignoreCase = true) ||
+        paymentStatus.equals("PAYMENT_REJECTED", ignoreCase = true)
+      )
 
   /** Rider-only order chat opens strictly when a rider is assigned and status is ON_THE_WAY. */
   val canChatWithRider: Boolean

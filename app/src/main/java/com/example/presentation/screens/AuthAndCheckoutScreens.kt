@@ -65,6 +65,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.domain.model.PktAvailabilityHelper
+import com.example.domain.model.PublicPaymentAccount
+import com.example.domain.model.PublicSupportContact
 import com.example.domain.model.formatPkr
 import com.example.presentation.components.BfcClocheIcon
 import com.example.presentation.components.BfcPrimaryButton
@@ -484,6 +486,7 @@ fun CheckoutScreen(
   onUpdateInstructions: (String) -> Unit,
   onPlaceOrder: (contactPhone: String) -> Unit,
   onSelectPaymentMethod: (String) -> Unit = {},
+  onSelectPaymentProvider: (String) -> Unit = {},
   onApplyRewardCode: (String?) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
@@ -725,6 +728,16 @@ fun CheckoutScreen(
               }
             }
 
+            if (!isCodSelected) {
+              BfcReceivingAccountsCard(
+                accounts = uiState.enabledPaymentAccounts,
+                selectedProvider = uiState.selectedPaymentProvider,
+                payableAmountPkr = uiState.finalTotalPkr,
+                onSelectProvider = onSelectPaymentProvider,
+                supportContact = uiState.supportContact,
+              )
+            }
+
             // COD Option (Verified Customers Only)
             Surface(
               shape = RoundedCornerShape(12.dp),
@@ -826,8 +839,13 @@ fun CheckoutScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
               ) {
+                val itemLabel = when {
+                  item.isOfferBundle -> "${item.quantity}× ${item.name} (Bundle)"
+                  item.isMerchantDeal -> "${item.quantity}× ${item.name} (Deal)"
+                  else -> "${item.quantity}× ${item.name} (${item.optionDisplayLabel})"
+                }
                 Text(
-                  text = "${item.quantity}× ${item.name} (${item.size.label})",
+                  text = itemLabel,
                   style = MaterialTheme.typography.bodyMedium,
                   color = BfcCharcoal,
                   modifier = Modifier.weight(1f),
@@ -847,6 +865,49 @@ fun CheckoutScreen(
               if (uiState.deliveryFeePkr == 0) "FREE" else formatPkr(uiState.deliveryFeePkr),
               valueColor = if (uiState.deliveryFeePkr == 0) BfcSuccess else BfcCharcoal,
             )
+            if (uiState.checkoutDistanceStatus != null || uiState.checkoutFreeRadiusKm != null) {
+              Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = BfcBackground,
+                modifier = Modifier.fillMaxWidth().testTag("checkout_delivery_breakdown"),
+              ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                  val radiusLabel = uiState.checkoutFreeRadiusKm?.toPlainString() ?: "—"
+                  val rateLabel = uiState.checkoutRatePerKmPkr?.let { com.example.domain.model.PricingCalculator.formatPkr(it) } ?: "—"
+                  Text(
+                    text = "Delivery Policy: Free within $radiusLabel km • $rateLabel/extra km",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = BfcCharcoal,
+                  )
+                  val distLabel = uiState.checkoutRouteDistanceKm?.let { "${it.toPlainString()} km road route" }
+                    ?: when (uiState.checkoutDistanceStatus) {
+                      "ROUTE_PROVIDER_UNCONFIGURED" -> "Road-route distance provider not configured"
+                      "ROUTE_DISTANCE_PENDING" -> "Pending verified road-route quote"
+                      else -> "Distance pending verification"
+                    }
+                  val chargeableLabel = uiState.checkoutChargeableKm?.let { " • Chargeable: ${it.toPlainString()} km" } ?: ""
+                  Text(
+                    text = distLabel + chargeableLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = BfcMutedText,
+                  )
+                  if (!uiState.checkoutDeliveryRuleId.isNullOrBlank()) {
+                    Text(
+                      text = "Rule: ${uiState.checkoutDeliveryRuleId} (v${uiState.checkoutDeliveryRuleVersion ?: 1})",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = BfcMutedText,
+                    )
+                  }
+                  if (!uiState.checkoutDeliveryPricingMessage.isNullOrBlank()) {
+                    Text(
+                      text = uiState.checkoutDeliveryPricingMessage,
+                      style = MaterialTheme.typography.labelSmall,
+                      color = BfcMutedText,
+                    )
+                  }
+                }
+              }
+            }
             if (uiState.discountPkr > 0) {
               PriceSummaryRow("Discount", "- ${formatPkr(uiState.discountPkr)}", BfcSuccess)
             }
@@ -888,3 +949,27 @@ fun CheckoutScreen(
     }
   }
 }
+
+@Composable
+fun BfcReceivingAccountsCard(
+  accounts: List<PublicPaymentAccount>,
+  selectedProvider: String?,
+  payableAmountPkr: Int,
+  onSelectProvider: (String) -> Unit,
+  supportContact: PublicSupportContact? = null,
+  orderCode: String? = null,
+  onActionFeedback: (String) -> Unit = {},
+  modifier: Modifier = Modifier,
+) {
+  EnhancedBfcReceivingAccountsCard(
+    accounts = accounts,
+    selectedProvider = selectedProvider,
+    payableAmountPkr = payableAmountPkr,
+    onSelectProvider = onSelectProvider,
+    supportContact = supportContact,
+    orderCode = orderCode,
+    onActionFeedback = onActionFeedback,
+    modifier = modifier,
+  )
+}
+

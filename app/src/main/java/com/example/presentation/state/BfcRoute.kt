@@ -18,6 +18,7 @@ sealed interface BfcRoute {
   data class ProductDetail(val productId: String) : BfcRoute
   data object SpecialOffers : BfcRoute
   data class OfferDetail(val offerId: String) : BfcRoute
+  data class DealDetail(val dealId: String) : BfcRoute
   data object Cart : BfcRoute
   data object Login : BfcRoute
   data object Signup : BfcRoute
@@ -26,13 +27,14 @@ sealed interface BfcRoute {
   data object Orders : BfcRoute
   data class OrderTracking(val orderId: String) : BfcRoute
   data object Profile : BfcRoute
+  data object CustomerReviews : BfcRoute
 }
 
 fun BfcRoute.toBottomTab(): BottomNavTab? = when (this) {
   BfcRoute.Home -> BottomNavTab.HOME
   BfcRoute.Categories, is BfcRoute.ProductListing -> BottomNavTab.CATEGORIES
-  BfcRoute.SpecialOffers, is BfcRoute.OfferDetail -> BottomNavTab.OFFERS
+  BfcRoute.SpecialOffers, is BfcRoute.OfferDetail, is BfcRoute.DealDetail -> BottomNavTab.OFFERS
   BfcRoute.Orders, is BfcRoute.OrderTracking -> BottomNavTab.ORDERS
-  BfcRoute.Profile -> BottomNavTab.PROFILE
+  BfcRoute.Profile, BfcRoute.CustomerReviews -> BottomNavTab.PROFILE
   else -> null
 }

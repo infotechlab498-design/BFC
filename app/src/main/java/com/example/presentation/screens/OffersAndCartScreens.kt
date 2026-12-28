@@ -623,9 +623,13 @@ private fun CartItemRow(
               overflow = TextOverflow.Ellipsis,
             )
             Text(
-              text = if (item.isOfferBundle) "Special Offer Bundle" else "${item.size.label} • ${formatPkr(item.unitPricePkr)}",
+              text = when {
+                item.isOfferBundle -> "Special Offer Bundle"
+                item.isMerchantDeal -> "BFC Deal • ${formatPkr(item.unitPricePkr)}"
+                else -> "${item.optionDisplayLabel} • ${formatPkr(item.unitPricePkr)}"
+              },
               style = MaterialTheme.typography.bodySmall,
-              color = if (item.isOfferBundle) BfcOrange else BfcMutedText,
+              color = if (item.isOfferBundle || item.isMerchantDeal) BfcOrange else BfcMutedText,
             )
           }
           IconButton(onClick = onRemove) {

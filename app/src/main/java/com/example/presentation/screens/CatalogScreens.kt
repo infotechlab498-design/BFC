@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -57,13 +59,18 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.domain.model.CategoryId
+import com.example.domain.model.CategoryRelationshipRule
 import com.example.domain.model.Product
+import com.example.domain.model.ProductGalleryStyleConfig
 import com.example.domain.model.ProductSizeOption
+import com.example.domain.model.RelatedProductsSelector
 import com.example.domain.model.formatPkr
 import com.example.presentation.components.BfcCartIconButton
 import com.example.presentation.components.BfcCompactCategoryChip
 import com.example.presentation.components.BfcDiscountBadge
 import com.example.presentation.components.BfcFoodArtwork
+import com.example.presentation.components.BfcFoodPhoto
+import com.example.presentation.components.ProductImageGallery
 import com.example.presentation.components.BfcPrimaryButton
 import com.example.presentation.components.BfcProductCard
 import com.example.presentation.components.BfcQuantityStepper
@@ -335,14 +342,37 @@ fun ProductDetailScreen(
   onBack: () -> Unit,
   onCartClick: () -> Unit,
   onAddToCart: (Product, ProductSizeOption, Int) -> Unit,
+  onAddVariantToCart: (Product, com.example.domain.model.ProductVariantOption, Int) -> Unit = { _, _, _ -> },
+  allProducts: List<Product> = emptyList(),
+  categoryRelationships: List<CategoryRelationshipRule> = emptyList(),
+  galleryConfig: ProductGalleryStyleConfig = ProductGalleryStyleConfig(),
+  otherProducts: List<Product> = emptyList(),
+  onProductClick: (Product) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   BackHandler(onBack = onBack)
   val resp = currentResponsive()
-  var selectedSize by remember(product.id) { mutableStateOf(product.defaultSize) }
+  val activeSizes = remember(product.id, product.isHalfActive, product.isFullActive, product.halfPricePkr, product.fullPricePkr) {
+    listOfNotNull(
+      ProductSizeOption.HALF.takeIf { product.isHalfActive && product.activeHalfPricePkr != null },
+      ProductSizeOption.FULL.takeIf { product.isFullActive && product.activeFullPricePkr != null },
+    )
+  }
+  var selectedSize by remember(product.id, activeSizes) {
+    mutableStateOf(activeSizes.firstOrNull() ?: product.defaultSize)
+  }
+  var selectedVariantId by remember(product.id, product.activeVariants) {
+    mutableStateOf(product.activeVariants.firstOrNull()?.variantId)
+  }
+  val selectedVariant = product.activeVariants.firstOrNull { it.variantId == selectedVariantId }
+    ?: product.activeVariants.firstOrNull()
   var quantity by remember(product.id) { mutableIntStateOf(1) }
 
-  val unitPrice = product.priceForSize(selectedSize)
+  val unitPrice = if (product.hasActiveVariants && selectedVariant != null) {
+    selectedVariant.customerPriceIntPkr
+  } else {
+    product.priceForSize(selectedSize)
+  }
   val totalPrice = unitPrice * quantity
 
   Column(
@@ -357,6 +387,26 @@ fun ProductDetailScreen(
       trailingContent = { BfcCartIconButton(cartCount = cartCount, onClick = onCartClick) },
     )
 
+    val relatedSections = remember(product.id, allProducts, categoryRelationships, galleryConfig.sameCategoryMaxItems) {
+      RelatedProductsSelector.buildSections(
+        currentProduct = product,
+        allProducts = allProducts,
+        relationships = categoryRelationships,
+        sameCategoryLimit = galleryConfig.sameCategoryMaxItems,
+      ).ifEmpty {
+        if (otherProducts.isNotEmpty()) {
+          listOf(
+            com.example.domain.model.RelatedCategorySection(
+              key = "legacy_other",
+              title = "Other Products",
+              categoryId = product.categoryId,
+              products = otherProducts,
+            )
+          )
+        } else emptyList()
+      }
+    }
+
     LazyColumn(
       modifier = Modifier
         .weight(1f)
@@ -364,47 +414,22 @@ fun ProductDetailScreen(
         .then(
           if (resp.contentMaxWidth.value.isFinite()) Modifier.widthIn(max = 760.dp)
           else Modifier
-        ),
+        )
+        .testTag("product_detail_lazy_column"),
       contentPadding = PaddingValues(bottom = 24.dp),
     ) {
-      // Hero Food Visual with Carousel Indicator Dots
+      // Configurable Featured Product Image Gallery
       item {
-        Box(
-          modifier = Modifier
-            .fillMaxWidth()
-            .aspectRatio(if (resp.isTabletOrLarger) 2.2f else 1.24f),
-        ) {
-          BfcFoodArtwork(
-            kind = product.visualKind,
-            modifier = Modifier.fillMaxSize(),
-          )
-          val discount = product.discountPercent
-          if (discount != null && discount > 0) {
-            BfcDiscountBadge(
-              text = "$discount% OFF",
-              containerColor = BfcRed,
-              modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(12.dp),
-            )
-          }
-          // Subtle page dots
-          Row(
-            modifier = Modifier
-              .align(Alignment.BottomCenter)
-              .padding(bottom = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-          ) {
-            repeat(3) { idx ->
-              Box(
-                modifier = Modifier
-                  .size(width = if (idx == 0) 16.dp else 6.dp, height = 6.dp)
-                  .clip(CircleShape)
-                  .background(if (idx == 0) BfcRed else BfcCharcoal.copy(alpha = 0.25f)),
-              )
-            }
-          }
-        }
+        ProductImageGallery(
+          images = product.resolvedGalleryImages,
+          fallbackResId = product.visualKind.drawableRes,
+          productName = product.name,
+          styleConfig = galleryConfig,
+          discountPercent = product.discountPercent,
+          badgeLabel = product.badgeLabel,
+          isAvailable = product.isAvailable,
+          modifier = Modifier.padding(horizontal = resp.horizontalPadding, vertical = 6.dp),
+        )
       }
 
       // Details content
@@ -480,8 +505,72 @@ fun ProductDetailScreen(
             )
           }
 
-          // Half and Full Size Selector — ONLY rendered if product supports Half/Full!
-          if (product.supportsHalfAndFull) {
+          // Multi-Variant, Half/Full, or Single Fixed Pricing Selector
+          if (product.hasActiveVariants) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+              Text(
+                text = "Select Option",
+                style = MaterialTheme.typography.titleLarge,
+                color = BfcCharcoal,
+              )
+              product.activeVariants.forEach { variant ->
+                val isSelected = selectedVariant?.variantId == variant.variantId
+                Surface(
+                  shape = RoundedCornerShape(14.dp),
+                  color = if (isSelected) BfcRed else BfcWhite,
+                  border = BorderStroke(
+                    width = if (isSelected) 0.dp else 1.5.dp,
+                    color = if (isSelected) BfcRed else BfcBorder,
+                  ),
+                  shadowElevation = if (isSelected) 3.dp else 0.dp,
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable { selectedVariantId = variant.variantId }
+                    .testTag("variant_option_${variant.variantId}"),
+                ) {
+                  Row(
+                    modifier = Modifier.padding(vertical = 14.dp, horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                  ) {
+                    Column(
+                      modifier = Modifier.weight(1f),
+                      verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                      Text(
+                        text = variant.displayName,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isSelected) BfcWhite else BfcCharcoal,
+                      )
+                      if (!variant.sizeMeasurement.isNullOrBlank()) {
+                        Text(
+                          text = variant.sizeMeasurement,
+                          style = MaterialTheme.typography.labelMedium,
+                          color = if (isSelected) BfcWhite.copy(alpha = 0.9f) else BfcMutedText,
+                        )
+                      }
+                      if (!variant.description.isNullOrBlank()) {
+                        Text(
+                          text = variant.description,
+                          style = MaterialTheme.typography.bodySmall,
+                          color = if (isSelected) BfcWhite.copy(alpha = 0.85f) else BfcMutedText,
+                        )
+                      }
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                      text = com.example.domain.model.PricingCalculator.formatPkr(variant.customerPricePkr),
+                      style = MaterialTheme.typography.titleLarge,
+                      fontWeight = FontWeight.Bold,
+                      color = if (isSelected) BfcWhite else BfcRed,
+                    )
+                  }
+                }
+              }
+            }
+          } else if (product.supportsHalfAndFull && activeSizes.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
               Text(
                 text = "Select Size",
@@ -492,7 +581,7 @@ fun ProductDetailScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
               ) {
-                listOf(ProductSizeOption.HALF, ProductSizeOption.FULL).forEach { size ->
+                activeSizes.forEach { size ->
                   val isSelected = selectedSize == size
                   val price = product.priceForSize(size)
                   Surface(
@@ -515,7 +604,7 @@ fun ProductDetailScreen(
                       verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                       Text(
-                        text = size.label,
+                        text = product.labelForSize(size),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = if (isSelected) BfcWhite else BfcCharcoal,
@@ -586,6 +675,118 @@ fun ProductDetailScreen(
           }
         }
       }
+
+      items(relatedSections, key = { "rel_sec_${it.key}" }) { section ->
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 16.dp)
+            .testTag("other_products_section"),
+        ) {
+          HorizontalDivider(color = BfcBorder.copy(alpha = 0.8f), thickness = 1.dp)
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = resp.horizontalPadding, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+          ) {
+            Text(
+              text = section.title,
+              style = MaterialTheme.typography.titleMedium,
+              fontWeight = FontWeight.Bold,
+              color = BfcCharcoal,
+              modifier = Modifier.testTag("related_section_header_${section.categoryId.name.lowercase()}"),
+            )
+            Text(
+              text = "Swipe to explore",
+              style = MaterialTheme.typography.labelSmall,
+              color = BfcMutedText,
+            )
+          }
+          LazyRow(
+            contentPadding = PaddingValues(horizontal = resp.horizontalPadding),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("other_products_scroller"),
+          ) {
+            items(section.products, key = { it.id }) { item ->
+              Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = BfcWhite,
+                border = BorderStroke(1.dp, BfcBorder.copy(alpha = 0.85f)),
+                shadowElevation = 1.dp,
+                modifier = Modifier
+                  .width(135.dp)
+                  .clip(RoundedCornerShape(14.dp))
+                  .clickable { onProductClick(item) }
+                  .testTag("other_product_box_${item.id}"),
+              ) {
+                Column {
+                  Box(
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .height(88.dp)
+                      .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)),
+                  ) {
+                    BfcFoodPhoto(
+                      imageUrl = item.primaryImageUrl,
+                      fallbackResId = item.visualKind.drawableRes,
+                      contentDescription = item.name,
+                      targetSizePx = 300,
+                      modifier = Modifier.fillMaxSize(),
+                    )
+                    val itemDisc = item.discountPercent
+                    if (itemDisc != null && itemDisc > 0) {
+                      Box(
+                        modifier = Modifier
+                          .align(Alignment.TopStart)
+                          .padding(6.dp)
+                          .clip(RoundedCornerShape(6.dp))
+                          .background(BfcRed)
+                          .padding(horizontal = 6.dp, vertical = 2.dp),
+                      ) {
+                        Text(
+                          text = "-$itemDisc%",
+                          style = MaterialTheme.typography.labelSmall,
+                          color = BfcWhite,
+                          fontWeight = FontWeight.Bold,
+                        )
+                      }
+                    }
+                  }
+                  Column(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                  ) {
+                    Text(
+                      text = item.name,
+                      style = MaterialTheme.typography.labelMedium,
+                      fontWeight = FontWeight.Bold,
+                      color = BfcCharcoal,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                      text = if (item.hasMultipleCustomerOptions) {
+                        "From ${formatPkr(item.startingPricePkr)}"
+                      } else {
+                        formatPkr(item.startingPricePkr)
+                      },
+                      style = MaterialTheme.typography.labelSmall,
+                      fontWeight = FontWeight.Bold,
+                      color = BfcRed,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
 
     // Sticky bottom Add to Cart bar
@@ -618,7 +819,13 @@ fun ProductDetailScreen(
         }
         BfcPrimaryButton(
           text = "Add to Cart",
-          onClick = { onAddToCart(product, selectedSize, quantity) },
+          onClick = {
+            if (product.hasActiveVariants && selectedVariant != null) {
+              onAddVariantToCart(product, selectedVariant, quantity)
+            } else {
+              onAddToCart(product, selectedSize, quantity)
+            }
+          },
           modifier = Modifier.weight(1f),
           testTag = "add_to_cart_button",
         )

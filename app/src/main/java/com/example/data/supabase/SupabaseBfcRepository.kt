@@ -25,6 +25,8 @@ import com.example.domain.model.SpecialOffer
 import com.example.domain.model.UserRole
 import com.example.notifications.BfcNotificationHelper
 import kotlinx.coroutines.CancellationException
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import retrofit2.HttpException
 import java.util.UUID
 
@@ -78,6 +80,8 @@ class SupabaseBfcRepository(
   override fun getDefaultAddresses(): List<SavedAddress> = demoFallback.getDefaultAddresses()
   override fun getSeedOrders(): List<CustomerOrder> = demoFallback.getSeedOrders()
   override fun getNotifications(): List<AppNotification> = demoFallback.getNotifications()
+  override fun getCategoryRelationships(): List<com.example.domain.model.CategoryRelationshipRule> =
+    demoFallback.getCategoryRelationships()
 
   fun resetCheckoutIdempotencyKey() {
     activeCheckoutIdempotencyKey = null
@@ -85,7 +89,7 @@ class SupabaseBfcRepository(
 
   // ---- Remote Catalogue (Guest-accessible via RLS) ----
 
-  suspend fun fetchLiveCatalog(): Result<RemoteCatalogSnapshot> {
+  suspend fun fetchLiveCatalog(areaId: String? = null): Result<RemoteCatalogSnapshot> {
     if (!isSupabaseConfigured) {
       return Result.failure(IllegalStateException("SUPABASE_ANON_KEY not configured"))
     }
@@ -94,6 +98,9 @@ class SupabaseBfcRepository(
       val productsDto = api.getProducts()
       val offersDto = api.getSpecialOffers()
       val areasDto = api.getDeliveryAreas()
+      val pricingByProduct = runCatching {
+        api.getPublicCatalogPricing(RpcGetPublicCatalogPricingRequest(areaId = areaId))
+      }.getOrDefault(emptyList()).associateBy { it.productId }
 
       RemoteCatalogSnapshot(
         categories = categoriesDto.map { dto ->
@@ -110,16 +117,20 @@ class SupabaseBfcRepository(
         products = productsDto.map { dto ->
           val catId = CategoryId.entries.firstOrNull { it.name.equals(dto.categoryId, ignoreCase = true) }
             ?: CategoryId.PIZZA
+          val visualKind = resolveVisualKind(dto.imageKey)
+          val livePricing = pricingByProduct[dto.id]
+          val mode = livePricing?.let { com.example.domain.model.PricingMode.fromWire(it.pricingMode) }
+            ?: com.example.domain.model.PricingMode.FIXED
           Product(
             id = dto.id,
             name = dto.name,
             categoryId = catId,
             description = dto.description,
-            visualKind = resolveVisualKind(dto.imageKey),
-            basePricePkr = dto.baseRetailPricePkr,
+            visualKind = visualKind,
+            basePricePkr = livePricing?.standardPricePkr ?: dto.baseRetailPricePkr,
             originalPricePkr = dto.originalRetailPricePkr,
-            halfPricePkr = dto.halfRetailPricePkr,
-            fullPricePkr = dto.fullRetailPricePkr,
+            halfPricePkr = if (livePricing != null) livePricing.halfPricePkr else dto.halfRetailPricePkr,
+            fullPricePkr = if (livePricing != null) livePricing.fullPricePkr else dto.fullRetailPricePkr,
             rating = dto.rating,
             prepMinutes = dto.prepMinutesLabel,
             isAvailable = dto.isAvailable,
@@ -128,6 +139,17 @@ class SupabaseBfcRepository(
             isBestSeller = dto.isBestSeller,
             badgeLabel = dto.badgeLabel,
             spiceLevel = dto.spiceLevel,
+            pricingMode = mode,
+            halfLabel = livePricing?.halfLabel?.ifBlank { "Half" } ?: "Half",
+            fullLabel = livePricing?.fullLabel?.ifBlank { "Full" } ?: "Full",
+            isHalfActive = livePricing?.isHalfActive ?: true,
+            isFullActive = livePricing?.isFullActive ?: true,
+            variants = livePricing?.variants?.map { it.toDomain() } ?: emptyList(),
+            primaryImageUrl = livePricing?.primaryImageUrl ?: dto.imageUrl,
+            galleryImages = livePricing?.galleryImages?.map { it.toDomain(visualKind.drawableRes) } ?: emptyList(),
+            isCatalogVisible = true,
+            hasApprovedMerchantInArea = livePricing?.hasApprovedMerchantInArea ?: true,
+            merchantCohortKey = livePricing?.merchantCohortKey,
           )
         },
         offers = offersDto.map { dto ->
@@ -151,6 +173,60 @@ class SupabaseBfcRepository(
         deliveryAreas = areasDto,
       )
     }
+  }
+
+  suspend fun fetchPublicCatalogPricing(areaId: String? = null): Result<List<PublicCatalogPricingDto>> {
+    if (!isSupabaseConfigured) {
+      return Result.failure(IllegalStateException("SUPABASE_ANON_KEY not configured"))
+    }
+    return runSafe {
+      api.getPublicCatalogPricing(RpcGetPublicCatalogPricingRequest(areaId = areaId))
+    }
+  }
+
+  suspend fun fetchProductExperienceConfig(): Result<PublicProductExperienceConfigDto> {
+    if (!isSupabaseConfigured) {
+      return Result.failure(IllegalStateException("SUPABASE_ANON_KEY not configured"))
+    }
+    return runSafe {
+      api.getPublicProductExperienceConfig()
+    }
+  }
+
+  suspend fun uploadPublicProductImage(
+    folderSegment: String,
+    bytes: ByteArray,
+    mimeType: String,
+  ): Result<Pair<String, String>> = runSafe {
+    val safeFolder = folderSegment.trim().replace(Regex("[^A-Za-z0-9_-]"), "").ifBlank { "catalog" }
+    val normalizedMime = mimeType.trim().lowercase()
+    val ext = when (normalizedMime) {
+      "image/jpeg", "image/jpg" -> "jpg"
+      "image/png" -> "png"
+      "image/webp" -> "webp"
+      else -> throw IllegalArgumentException("Only JPG, PNG, or WEBP product images are allowed.")
+    }
+    if (bytes.isEmpty()) {
+      throw IllegalArgumentException("Selected image file is empty.")
+    }
+    if (bytes.size > MAX_PAYMENT_EVIDENCE_BYTES) {
+      throw IllegalArgumentException("Product image must be 5 MB or smaller.")
+    }
+    val objectPath = "$safeFolder/${UUID.randomUUID()}.$ext"
+    val body = bytes.toRequestBody(normalizedMime.toMediaType())
+    api.uploadPublicProductImage(
+      objectPath = objectPath,
+      contentType = normalizedMime,
+      upsert = "true",
+      body = body,
+    )
+    val base = SupabaseConfig.projectUrl.trimEnd('/')
+    val publicUrl = "$base/storage/v1/object/public/product-images/$objectPath"
+    objectPath to publicUrl
+  }
+
+  suspend fun getPublicSupportContact(): Result<com.example.domain.model.PublicSupportContact> = runSafe {
+    api.getPublicSupportContact().toDomain()
   }
 
   // ---- Supabase Auth (GoTrue) ----
@@ -405,6 +481,10 @@ class SupabaseBfcRepository(
           quantity = item.quantity.coerceIn(1, 50),
           isOfferBundle = item.isOfferBundle,
           offerId = if (item.isOfferBundle) item.key.removePrefix("offer_") else null,
+          pricingMode = item.pricingMode.name,
+          variantId = item.variantId,
+          variantLabel = item.variantLabel,
+          sizeMeasurement = item.sizeMeasurement,
         )
       )
     }
@@ -607,6 +687,9 @@ class SupabaseBfcRepository(
       dbOrderUuid = resp.orderId,
       paymentStatus = resp.paymentStatus ?: "AWAITING_PAYMENT",
       hasAssignedRider = false,
+      unpaidRiskFlag = resp.unpaidRiskFlag || true,
+      unpaidRiskLabel = resp.unpaidRiskLabel ?: "UNPAID — PAYMENT NOT VERIFIED",
+      provisionalMerchantWarning = "DO NOT PREPARE OR DISPATCH — WAITING FOR PAYMENT VERIFICATION",
     )
   }
 
@@ -1010,6 +1093,206 @@ class SupabaseBfcRepository(
     api.toggleRiderOnlineStatus(RpcToggleRiderOnlineRequest(isOnline))
   }
 
+  // ---- Phase 15: Dynamic Pricing, Merchant Deals, Location Promotions & Delivery Quotes ----
+
+  suspend fun getLocationPromotions(
+    areaId: String,
+    categoryId: String? = null,
+    merchantId: String? = null,
+    limit: Int = 20,
+  ): Result<List<com.example.domain.model.LocationPromotionDeal>> = runSafe {
+    api.getLocationPromotions(
+      RpcGetLocationPromotionsRequest(
+        areaId = areaId,
+        categoryId = categoryId,
+        merchantId = merchantId,
+        limit = limit,
+      ),
+    ).map { it.toDomain() }
+  }
+
+  suspend fun getPublicDealDetail(
+    dealId: String,
+    areaId: String? = null,
+  ): Result<com.example.domain.model.LocationPromotionDeal?> = runSafe {
+    api.getPublicDealDetail(
+      RpcGetPublicDealDetailRequest(dealId = dealId, areaId = areaId),
+    ).toDomain()
+  }
+
+  suspend fun quoteDeliveryFee(
+    areaId: String,
+    routeDistanceKm: Double? = null,
+    promoCode: String? = null,
+  ): Result<com.example.domain.model.DeliveryQuote> = runSafe {
+    api.quoteDeliveryFee(
+      RpcQuoteDeliveryFeeRequest(
+        areaId = areaId,
+        routeDistanceKm = routeDistanceKm,
+        promoCode = promoCode?.takeIf { it.isNotBlank() },
+      ),
+    ).toDomain()
+  }
+
+  suspend fun submitMerchantBasePriceDecimal(
+    productId: String,
+    standardPkr: Double? = null,
+    halfPkr: Double? = null,
+    fullPkr: Double? = null,
+    outOfStock: Boolean? = null,
+  ): Result<Unit> = runSafe {
+    api.submitMerchantBasePriceDecimal(
+      RpcSubmitBasePriceDecimalRequest(
+        productId = productId,
+        standardPkr = standardPkr,
+        halfPkr = halfPkr,
+        fullPkr = fullPkr,
+        outOfStock = outOfStock,
+      ),
+    )
+  }
+
+  suspend fun merchantGetMyPricingCatalog(): Result<List<com.example.domain.model.MerchantProductPricingItem>> = runSafe {
+    api.merchantGetMyPricingCatalog().map { it.toDomain() }
+  }
+
+  suspend fun merchantSubmitProductPricing(
+    request: RpcMerchantSubmitProductPricingRequest,
+  ): Result<Unit> = runSafe {
+    api.merchantSubmitProductPricing(request)
+  }
+
+  suspend fun merchantToggleVariantActive(variantId: String, isActive: Boolean): Result<Unit> = runSafe {
+    api.merchantToggleVariantActive(RpcMerchantToggleVariantActiveRequest(variantId = variantId, isActive = isActive))
+  }
+
+  suspend fun merchantReorderVariants(productId: String, variantIds: List<String>): Result<Unit> = runSafe {
+    api.merchantReorderVariants(RpcMerchantReorderVariantsRequest(productId = productId, variantIds = variantIds))
+  }
+
+  suspend fun merchantDeleteDraftVariant(variantId: String): Result<Unit> = runSafe {
+    api.merchantDeleteDraftVariant(RpcVariantIdRequest(variantId = variantId))
+  }
+
+  suspend fun merchantListMyDeals(): Result<List<com.example.domain.model.MerchantDeal>> = runSafe {
+    api.merchantListMyDeals().map { it.toDomain() }
+  }
+
+  suspend fun merchantUpsertDeal(request: RpcMerchantUpsertDealRequest): Result<Unit> = runSafe {
+    api.merchantUpsertDeal(request)
+  }
+
+  suspend fun merchantToggleDealPause(dealId: String, paused: Boolean): Result<Unit> = runSafe {
+    api.merchantToggleDealPause(RpcMerchantToggleDealPauseRequest(dealId = dealId, paused = paused))
+  }
+
+  suspend fun getEnabledPaymentAccounts(): Result<List<com.example.domain.model.PublicPaymentAccount>> = runSafe {
+    api.getEnabledPaymentAccounts().map { it.toDomain() }
+  }
+
+  suspend fun uploadPaymentEvidence(
+    orderId: String,
+    bytes: ByteArray,
+    mimeType: String,
+    ownerUidOverride: String? = null,
+  ): Result<String> = runSafe {
+    val uid = ownerUidOverride?.trim()?.takeIf { it.isNotBlank() }
+      ?: sessionStore.currentSession()?.userId?.trim()?.takeIf { it.isNotBlank() }
+      ?: throw IllegalStateException("Please sign in to upload payment evidence.")
+    if (uid.contains('/') || uid.contains("..")) {
+      throw IllegalArgumentException("Invalid user directory for payment evidence.")
+    }
+    val safeOrderId = orderId.trim().replace(Regex("[^A-Za-z0-9_-]"), "")
+    if (safeOrderId.isBlank()) {
+      throw IllegalArgumentException("Valid order identifier is required.")
+    }
+    val normalizedMime = mimeType.trim().lowercase()
+    val ext = when (normalizedMime) {
+      "image/jpeg", "image/jpg" -> "jpg"
+      "image/png" -> "png"
+      "image/webp" -> "webp"
+      else -> throw IllegalArgumentException("Only JPG, PNG, or WEBP receipt images are allowed.")
+    }
+    if (bytes.isEmpty()) {
+      throw IllegalArgumentException("Selected receipt image is empty.")
+    }
+    if (bytes.size > MAX_PAYMENT_EVIDENCE_BYTES) {
+      throw IllegalArgumentException("Receipt image must be 5 MB or smaller.")
+    }
+
+    val objectPath = "$uid/${safeOrderId}_${UUID.randomUUID()}.$ext"
+    val body = bytes.toRequestBody(normalizedMime.toMediaType())
+    api.uploadPaymentEvidence(
+      objectPath = objectPath,
+      contentType = normalizedMime,
+      upsert = "false",
+      body = body,
+    )
+    objectPath
+  }
+
+  suspend fun submitCustomerPaymentProof(
+    orderId: String,
+    provider: String,
+    transactionReference: String,
+    evidencePath: String? = null,
+  ): Result<Unit> = runSafe {
+    api.submitCustomerPaymentProof(
+      RpcSubmitCustomerPaymentProofRequest(
+        orderId = orderId,
+        provider = provider.uppercase(),
+        transactionReference = transactionReference.trim(),
+        evidencePath = evidencePath?.trim()?.ifBlank { null },
+      ),
+    )
+  }
+
+  // ---- Private Customer Review & Merchant Improvement System ----
+
+  suspend fun getReviewableMerchants(): Result<List<com.example.domain.model.ReviewableMerchant>> = runSafe {
+    api.getReviewableMerchants().map { it.toDomain() }
+  }
+
+  suspend fun submitCustomerReview(
+    merchantId: String,
+    category: String,
+    description: String,
+    orderId: String? = null,
+    internalScore: Int? = null,
+  ): Result<Unit> = runSafe {
+    api.submitCustomerReview(
+      RpcSubmitCustomerReviewRequest(
+        merchantId = merchantId.trim(),
+        category = category.trim().uppercase(),
+        description = description.trim(),
+        orderId = orderId?.trim()?.ifBlank { null },
+        internalScore = internalScore,
+      ),
+    )
+  }
+
+  suspend fun listMyCustomerReviews(): Result<List<com.example.domain.model.CustomerReviewItem>> = runSafe {
+    api.listMyCustomerReviews().map { it.toDomain() }
+  }
+
+  suspend fun merchantListMyImprovementInstructions(): Result<List<com.example.domain.model.MerchantImprovementInstruction>> = runSafe {
+    api.merchantListMyImprovementInstructions().map { it.toDomain() }
+  }
+
+  suspend fun merchantRespondToInstruction(
+    instructionId: String,
+    status: String,
+    correctiveAction: String,
+  ): Result<Unit> = runSafe {
+    api.merchantRespondToInstruction(
+      RpcMerchantRespondInstructionRequest(
+        instructionId = instructionId.trim(),
+        status = status.trim().uppercase(),
+        correctiveAction = correctiveAction.trim(),
+      ),
+    )
+  }
+
   // ---- Helpers ----
 
   private fun mapOrderDto(dto: SupabaseOrderDto): CustomerOrder {
@@ -1033,6 +1316,10 @@ class SupabaseBfcRepository(
           unitPricePkr = line.unitRetailPricePkr,
           quantity = line.quantity,
           isOfferBundle = line.isOfferBundle,
+          pricingMode = com.example.domain.model.PricingMode.fromWire(line.pricingMode),
+          variantId = line.variantId,
+          variantLabel = line.variantLabel?.takeIf { it.isNotBlank() } ?: line.sizeLabelSnapshot.takeIf { it.isNotBlank() },
+          sizeMeasurement = line.sizeMeasurement?.takeIf { it.isNotBlank() },
         )
       },
       subtotalPkr = dto.subtotalPkr,
@@ -1050,17 +1337,42 @@ class SupabaseBfcRepository(
       dbOrderUuid = dto.id,
       paymentStatus = dto.paymentStatus,
       hasAssignedRider = !dto.riderId.isNullOrBlank(),
+      unpaidRiskFlag = dto.unpaidRiskFlag,
+      unpaidRiskLabel = dto.unpaidRiskLabel?.takeIf { it.isNotBlank() },
+      provisionalMerchantWarning = dto.provisionalMerchantWarning?.takeIf { it.isNotBlank() },
+      unpaidRiskClearedAt = dto.unpaidRiskClearedAt?.takeIf { it.isNotBlank() },
     )
   }
 
-  private fun toRpcCartItem(item: CartItem): RpcCartItemPayload = RpcCartItemPayload(
-    key = item.key,
-    productId = item.productId,
-    size = item.size.name,
-    quantity = item.quantity,
-    isOfferBundle = item.isOfferBundle,
-    offerId = if (item.isOfferBundle) item.key.removePrefix("offer_") else null,
-  )
+  internal fun toRpcCartItem(item: CartItem): RpcCartItemPayload {
+    val resolvedDealId = item.dealId?.trim()?.takeIf { it.isNotBlank() }
+      ?: if (item.key.startsWith("deal_")) item.key.removePrefix("deal_").trim().takeIf { it.isNotBlank() } else null
+    val isMerchantDeal = item.isMerchantDeal || resolvedDealId != null
+    val isLegacyOffer = !isMerchantDeal && item.isOfferBundle
+    val resolvedOfferId = if (isLegacyOffer) {
+      item.key.removePrefix("offer_").trim().takeIf { it.isNotBlank() }
+    } else {
+      null
+    }
+    return RpcCartItemPayload(
+      key = item.key,
+      productId = item.productId,
+      size = item.size.name,
+      quantity = item.quantity,
+      isOfferBundle = isLegacyOffer,
+      offerId = resolvedOfferId,
+      isMerchantDeal = isMerchantDeal,
+      dealId = resolvedDealId,
+      pricingMode = item.pricingMode.name,
+      variantId = item.variantId,
+      variantLabel = item.variantLabel,
+      sizeMeasurement = item.sizeMeasurement,
+    )
+  }
+
+  companion object {
+    const val MAX_PAYMENT_EVIDENCE_BYTES = 5 * 1024 * 1024
+  }
 
   private fun resolveVisualKind(key: String): ProductVisualKind =
     ProductVisualKind.entries.firstOrNull { it.name.equals(key, ignoreCase = true) }
@@ -1160,6 +1472,32 @@ class SupabaseBfcRepository(
     raw.contains("ADMIN_REQUIRED_FOR_FORCE_OPEN", ignoreCase = true) -> "Only Super Admin can apply a Force Open override."
     raw.contains("INVALID_SPECIAL_HOURS", ignoreCase = true) -> "Enter valid special opening and closing hours."
     raw.contains("FCM_TOKEN_REQUIRED", ignoreCase = true) -> "Push token cannot be empty."
+    raw.contains("DEAL_TITLE_REQUIRED", ignoreCase = true) -> "Please enter a deal title (at least 3 characters)."
+    raw.contains("INVALID_DEAL_PRICE", ignoreCase = true) -> "Merchant deal price must be greater than Rs. 0."
+    raw.contains("INVALID_DEAL_DATES", ignoreCase = true) -> "Deal end date must be after start date."
+    raw.contains("DEAL_ITEMS_REQUIRED", ignoreCase = true) -> "Select at least one product for this deal."
+    raw.contains("DEAL_NOT_FOUND", ignoreCase = true) -> "Deal was not found for your kitchen."
+    raw.contains("PAYMENT_METHOD_DISABLED", ignoreCase = true) -> "Selected payment method is currently disabled by BFC."
+    raw.contains("TRANSACTION_REF_REQUIRED", ignoreCase = true) -> "Please enter a valid transaction/reference ID."
+    raw.contains("PAYMENT_ALREADY_VERIFIED", ignoreCase = true) -> "This payment has already been verified."
+    raw.contains("REVIEW_DESCRIPTION_REQUIRED", ignoreCase = true) -> "Please enter feedback description (at least 5 characters)."
+    raw.contains("INVALID_REVIEW_CATEGORY", ignoreCase = true) -> "Please select a valid review category."
+    raw.contains("ORDER_NOT_OWNED_BY_CUSTOMER", ignoreCase = true) -> "You can only link your own orders."
+    raw.contains("ORDER_MERCHANT_MISMATCH", ignoreCase = true) -> "Selected order does not belong to the selected merchant."
+    raw.contains("INVALID_EXPERIENCE_SCORE", ignoreCase = true) -> "Internal experience score must be between 1 and 5."
+    raw.contains("INSTRUCTION_NOT_FOUND", ignoreCase = true) -> "Improvement instruction was not found for your kitchen."
+    raw.contains("CORRECTIVE_ACTION_REQUIRED", ignoreCase = true) -> "Please explain the corrective action taken (at least 5 characters)."
+    raw.contains("DUPLICATE_ACTIVE_VARIANT_NAME", ignoreCase = true) -> "An active variant with this name already exists for this product."
+    raw.contains("ACTIVE_VARIANT_REQUIRED", ignoreCase = true) -> "Add and keep at least one active variant before submitting variant pricing."
+    raw.contains("VARIANT_NAME_REQUIRED", ignoreCase = true) -> "Every variant must have a clear display name."
+    raw.contains("VARIANT_NOT_FOUND", ignoreCase = true) -> "Selected variant was not found."
+    raw.contains("APPROVED_VARIANT_CANNOT_BE_DELETED", ignoreCase = true) -> "Approved live variants cannot be deleted; deactivate or submit a revision instead."
+    raw.contains("VARIANT_REFERENCED_IN_ORDERS", ignoreCase = true) -> "This variant has order history and cannot be deleted; deactivate it instead."
+    raw.contains("HALF_FULL_REQUIRES_ACTIVE_OPTION", ignoreCase = true) -> "Enable at least Half or Full option for Half/Full pricing."
+    raw.contains("HALF_FULL_ACTIVE_PRICE_REQUIRED", ignoreCase = true) -> "Every enabled Half or Full option requires a positive price."
+    raw.contains("PREPAID_PAYMENT_NOT_VERIFIED", ignoreCase = true) -> "Prepaid payment has not been verified yet. Do not prepare or dispatch."
+    raw.contains("TRANSACTION_REF_ALREADY_USED", ignoreCase = true) -> "This transaction reference ID was already used on another order."
+    raw.contains("INVALID_WHATSAPP_NUMBER", ignoreCase = true) -> "Enter a valid WhatsApp phone number with country code."
     code == 401 -> "Session expired. Please sign in again."
     code == 403 -> "You do not have permission for this action."
     else -> raw.take(140).ifBlank { "Request failed (HTTP $code). Please try again." }

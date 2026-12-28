@@ -124,6 +124,11 @@ fun SuperAdminFinanceContent(
           }
         }
       }
+      if (opsState.financialBreakdown != null) {
+        item {
+          SuperAdminFinancialBreakdownCard(breakdown = opsState.financialBreakdown)
+        }
+      }
     }
   }
 }

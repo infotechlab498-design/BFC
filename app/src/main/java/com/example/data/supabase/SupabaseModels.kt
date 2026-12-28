@@ -64,6 +64,10 @@ data class SupabaseCartItemUpsertDto(
   val quantity: Int,
   @Json(name = "is_offer_bundle") val isOfferBundle: Boolean = false,
   @Json(name = "offer_id") val offerId: String? = null,
+  @Json(name = "pricing_mode") val pricingMode: String = "FIXED",
+  @Json(name = "variant_id") val variantId: String? = null,
+  @Json(name = "variant_label") val variantLabel: String? = null,
+  @Json(name = "size_measurement") val sizeMeasurement: String? = null,
 )
 
 // ---- Profile & Public Catalog DTOs (PostgREST /rest/v1/*) ----
@@ -98,6 +102,7 @@ data class SupabaseProductDto(
   val name: String,
   val description: String = "",
   @Json(name = "image_key") val imageKey: String = "PIZZA_TIKKA",
+  @Json(name = "image_url") val imageUrl: String? = null,
   @Json(name = "base_retail_price_pkr") val baseRetailPricePkr: Int,
   @Json(name = "original_retail_price_pkr") val originalRetailPricePkr: Int? = null,
   @Json(name = "half_retail_price_pkr") val halfRetailPricePkr: Int? = null,
@@ -167,6 +172,10 @@ data class SupabaseOrderItemDto(
   @Json(name = "unit_retail_price_pkr") val unitRetailPricePkr: Int = 0,
   @Json(name = "line_retail_total_pkr") val lineRetailTotalPkr: Int = 0,
   @Json(name = "is_offer_bundle") val isOfferBundle: Boolean = false,
+  @Json(name = "pricing_mode") val pricingMode: String = "FIXED",
+  @Json(name = "variant_id") val variantId: String? = null,
+  @Json(name = "variant_label") val variantLabel: String? = null,
+  @Json(name = "size_measurement") val sizeMeasurement: String? = null,
 )
 
 data class SupabaseOrderDto(
@@ -188,6 +197,10 @@ data class SupabaseOrderDto(
   @Json(name = "estimated_delivery_label") val estimatedDeliveryLabel: String = "25-35 min",
   @Json(name = "created_at") val createdAt: String = "",
   @Json(name = "order_items") val orderItems: List<SupabaseOrderItemDto> = emptyList(),
+  @Json(name = "unpaid_risk_flag") val unpaidRiskFlag: Boolean = false,
+  @Json(name = "unpaid_risk_label") val unpaidRiskLabel: String? = null,
+  @Json(name = "provisional_merchant_warning") val provisionalMerchantWarning: String? = null,
+  @Json(name = "unpaid_risk_cleared_at") val unpaidRiskClearedAt: String? = null,
 )
 
 data class SupabaseNotificationDto(
@@ -218,6 +231,12 @@ data class RpcCartItemPayload(
   val quantity: Int,
   @Json(name = "is_offer_bundle") val isOfferBundle: Boolean = false,
   @Json(name = "offer_id") val offerId: String? = null,
+  @Json(name = "is_merchant_deal") val isMerchantDeal: Boolean = false,
+  @Json(name = "deal_id") val dealId: String? = null,
+  @Json(name = "pricing_mode") val pricingMode: String = "FIXED",
+  @Json(name = "variant_id") val variantId: String? = null,
+  @Json(name = "variant_label") val variantLabel: String? = null,
+  @Json(name = "size_measurement") val sizeMeasurement: String? = null,
 )
 
 data class RpcMergeCartRequest(
@@ -246,6 +265,14 @@ data class RpcValidateCheckoutResponse(
   @Json(name = "total_pkr") val totalPkr: Int = 0,
   @Json(name = "estimated_delivery_label") val estimatedDeliveryLabel: String? = null,
   @Json(name = "min_order_pkr") val minOrderPkr: Int? = null,
+  @Json(name = "delivery_distance_status") val deliveryDistanceStatus: String? = null,
+  @Json(name = "delivery_route_distance_km") val deliveryRouteDistanceKm: Double? = null,
+  @Json(name = "delivery_free_radius_km") val deliveryFreeRadiusKm: Double? = null,
+  @Json(name = "delivery_chargeable_km") val deliveryChargeableKm: Double? = null,
+  @Json(name = "delivery_rate_per_km_pkr") val deliveryRatePerKmPkr: Double? = null,
+  @Json(name = "delivery_pricing_rule_id") val deliveryPricingRuleId: String? = null,
+  @Json(name = "delivery_pricing_rule_version") val deliveryPricingRuleVersion: Int? = null,
+  @Json(name = "delivery_pricing_message") val deliveryPricingMessage: String? = null,
 )
 
 data class RpcPlaceCodOrderRequest(
@@ -274,6 +301,8 @@ data class RpcPlaceCodOrderResponse(
   @Json(name = "merchant_display_label") val merchantDisplayLabel: String,
   @Json(name = "estimated_delivery_label") val estimatedDeliveryLabel: String,
   val duplicate: Boolean = false,
+  @Json(name = "unpaid_risk_flag") val unpaidRiskFlag: Boolean = false,
+  @Json(name = "unpaid_risk_label") val unpaidRiskLabel: String? = null,
 )
 
 data class RpcSetDefaultAddressRequest(

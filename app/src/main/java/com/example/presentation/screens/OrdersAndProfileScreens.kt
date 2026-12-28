@@ -38,9 +38,12 @@ import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Feedback
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -69,9 +72,12 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.domain.model.CustomerOrder
 import com.example.domain.model.OrderStatus
+import com.example.domain.model.PublicPaymentAccount
+import com.example.domain.model.PublicSupportContact
 import com.example.domain.model.formatPkr
 import com.example.presentation.components.BfcPrimaryButton
 import com.example.presentation.components.BfcTopAppBar
@@ -97,10 +103,28 @@ fun OrderConfirmationScreen(
   onViewOrderTracking: () -> Unit,
   onBackToHome: () -> Unit,
   onShareLocation: () -> Unit,
+  enabledPaymentAccounts: List<PublicPaymentAccount> = emptyList(),
+  selectedPaymentProvider: String? = null,
+  paymentTxnRefDraft: String = "",
+  paymentEvidencePathDraft: String = "",
+  isSubmittingPaymentProof: Boolean = false,
+  isUploadingPaymentEvidence: Boolean = false,
+  paymentEvidenceLocalLabel: String? = null,
+  paymentEvidenceUploadError: String? = null,
+  paymentProofSubmitted: Boolean = false,
+  onSelectPaymentProvider: (String) -> Unit = {},
+  onUpdateTxnRef: (String) -> Unit = {},
+  onUpdateEvidencePath: (String) -> Unit = {},
+  onUploadEvidence: (orderUuid: String, bytes: ByteArray, mimeType: String, displayName: String) -> Unit = { _, _, _, _ -> },
+  onClearEvidence: () -> Unit = {},
+  onSubmitPaymentProof: (orderUuid: String) -> Unit = {},
+  supportContact: PublicSupportContact? = null,
+  onActionFeedback: (String) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   BackHandler(onBack = onBackToHome)
   val resp = currentResponsive()
+  val _unusedEvidencePathCb = onUpdateEvidencePath
 
   LazyColumn(
     modifier = modifier
@@ -216,7 +240,12 @@ fun OrderConfirmationScreen(
             Text("Order Summary", style = MaterialTheme.typography.titleLarge, color = BfcCharcoal)
             order.items.forEach { item ->
               Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("${item.quantity}× ${item.name} (${item.size.label})", style = MaterialTheme.typography.bodyMedium, color = BfcCharcoal)
+                val itemLabel = when {
+                  item.isOfferBundle -> "${item.quantity}× ${item.name} (Bundle)"
+                  item.isMerchantDeal -> "${item.quantity}× ${item.name} (Deal)"
+                  else -> "${item.quantity}× ${item.name} (${item.optionDisplayLabel})"
+                }
+                Text(itemLabel, style = MaterialTheme.typography.bodyMedium, color = BfcCharcoal, modifier = Modifier.weight(1f))
                 Text(formatPkr(item.lineTotalPkr), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
               }
             }
@@ -224,6 +253,28 @@ fun OrderConfirmationScreen(
             PriceSummaryRow("Payment", order.paymentMethod)
             PriceSummaryRow("Total", formatPkr(order.totalPkr), BfcRed)
           }
+        }
+
+        if (isAwaitingPayment && !order.dbOrderUuid.isNullOrBlank()) {
+          PrepaidPaymentProofSection(
+            order = order,
+            enabledPaymentAccounts = enabledPaymentAccounts,
+            selectedPaymentProvider = selectedPaymentProvider,
+            supportContact = supportContact,
+            paymentTxnRefDraft = paymentTxnRefDraft,
+            paymentEvidencePathDraft = paymentEvidencePathDraft,
+            isSubmittingPaymentProof = isSubmittingPaymentProof,
+            isUploadingPaymentEvidence = isUploadingPaymentEvidence,
+            paymentEvidenceLocalLabel = paymentEvidenceLocalLabel,
+            paymentEvidenceUploadError = paymentEvidenceUploadError,
+            paymentProofSubmitted = paymentProofSubmitted,
+            onSelectPaymentProvider = onSelectPaymentProvider,
+            onUpdateTxnRef = onUpdateTxnRef,
+            onUploadEvidence = onUploadEvidence,
+            onClearEvidence = onClearEvidence,
+            onSubmitPaymentProof = onSubmitPaymentProof,
+            onActionFeedback = onActionFeedback,
+          )
         }
 
         BfcPrimaryButton(
@@ -431,6 +482,22 @@ fun OrderTrackingScreen(
   onCallRider: () -> Unit,
   onOpenRiderChat: () -> Unit = {},
   onRefreshLiveOrder: () -> Unit = {},
+  supportContact: PublicSupportContact? = null,
+  enabledPaymentAccounts: List<PublicPaymentAccount> = emptyList(),
+  selectedPaymentProvider: String? = null,
+  paymentTxnRefDraft: String = "",
+  paymentEvidencePathDraft: String = "",
+  isSubmittingPaymentProof: Boolean = false,
+  isUploadingPaymentEvidence: Boolean = false,
+  paymentEvidenceLocalLabel: String? = null,
+  paymentEvidenceUploadError: String? = null,
+  paymentProofSubmitted: Boolean = false,
+  onSelectPaymentProvider: (String) -> Unit = {},
+  onUpdateTxnRef: (String) -> Unit = {},
+  onUploadEvidence: (orderUuid: String, bytes: ByteArray, mimeType: String, displayName: String) -> Unit = { _, _, _, _ -> },
+  onClearEvidence: () -> Unit = {},
+  onSubmitPaymentProof: (orderUuid: String) -> Unit = {},
+  onActionFeedback: (String) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   BackHandler(onBack = onBack)
@@ -602,6 +669,63 @@ fun OrderTrackingScreen(
         }
       }
 
+      // Prepaid Payment Verification Center (or temporary unpaid warning) on active awaiting orders
+      if (order.isWaitingForPaymentVerification && !order.dbOrderUuid.isNullOrBlank()) {
+        item {
+          Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = BfcWhite,
+            border = BorderStroke(1.dp, BfcBorder),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Box(modifier = Modifier.padding(14.dp)) {
+              PrepaidPaymentProofSection(
+                order = order,
+                enabledPaymentAccounts = enabledPaymentAccounts,
+                selectedPaymentProvider = selectedPaymentProvider,
+                supportContact = supportContact,
+                paymentTxnRefDraft = paymentTxnRefDraft,
+                paymentEvidencePathDraft = paymentEvidencePathDraft,
+                isSubmittingPaymentProof = isSubmittingPaymentProof,
+                isUploadingPaymentEvidence = isUploadingPaymentEvidence,
+                paymentEvidenceLocalLabel = paymentEvidenceLocalLabel,
+                paymentEvidenceUploadError = paymentEvidenceUploadError,
+                paymentProofSubmitted = paymentProofSubmitted,
+                onSelectPaymentProvider = onSelectPaymentProvider,
+                onUpdateTxnRef = onUpdateTxnRef,
+                onUploadEvidence = onUploadEvidence,
+                onClearEvidence = onClearEvidence,
+                onSubmitPaymentProof = onSubmitPaymentProof,
+                onActionFeedback = onActionFeedback,
+              )
+            }
+          }
+        }
+      } else if (order.unpaidRiskFlag) {
+        item {
+          Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = BfcRedSoft,
+            border = BorderStroke(1.dp, BfcRed.copy(alpha = 0.45f)),
+            modifier = Modifier.fillMaxWidth().testTag("customer_unpaid_risk_banner"),
+          ) {
+            Row(
+              modifier = Modifier.padding(12.dp),
+              horizontalArrangement = Arrangement.spacedBy(10.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Icon(Icons.Filled.WarningAmber, contentDescription = null, tint = BfcRed)
+              Text(
+                text = order.unpaidRiskLabel ?: "UNPAID — PAYMENT NOT VERIFIED",
+                style = MaterialTheme.typography.labelLarge,
+                color = BfcRed,
+                fontWeight = FontWeight.Bold,
+              )
+            }
+          }
+        }
+      }
+
       // Rider Info Card
       item {
         Surface(
@@ -657,7 +781,12 @@ fun OrderTrackingScreen(
             Text("Order Receipt", style = MaterialTheme.typography.titleLarge, color = BfcCharcoal)
             order.items.forEach { item ->
               Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("${item.quantity}× ${item.name} (${item.size.label})", style = MaterialTheme.typography.bodyMedium)
+                val itemLabel = when {
+                  item.isOfferBundle -> "${item.quantity}× ${item.name} (Bundle)"
+                  item.isMerchantDeal -> "${item.quantity}× ${item.name} (Deal)"
+                  else -> "${item.quantity}× ${item.name} (${item.optionDisplayLabel})"
+                }
+                Text(itemLabel, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                 Text(formatPkr(item.lineTotalPkr), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
               }
             }
@@ -681,6 +810,7 @@ fun ProfileScreen(
   onBack: () -> Unit,
   onLoginClick: () -> Unit,
   onOrdersClick: () -> Unit,
+  onCustomerReviewsClick: () -> Unit = {},
   onOpenLocationSheet: () -> Unit,
   onOpenSupportMessage: () -> Unit,
   onOpenBlueprintDialog: () -> Unit,
@@ -853,6 +983,14 @@ fun ProfileScreen(
               title = "Order History",
               subtitle = "${uiState.orders.size} orders",
               onClick = onOrdersClick,
+            )
+            HorizontalDivider(color = BfcBorder, modifier = Modifier.padding(horizontal = 16.dp))
+            ProfileMenuRow(
+              icon = Icons.Filled.Feedback,
+              title = "Customer Reviews",
+              subtitle = "Private feedback sent to BFC Super Admin",
+              onClick = onCustomerReviewsClick,
+              modifier = Modifier.testTag("profile_customer_reviews_row"),
             )
             HorizontalDivider(color = BfcBorder, modifier = Modifier.padding(horizontal = 16.dp))
             ProfileMenuRow(
@@ -1086,9 +1224,10 @@ private fun ProfileMenuRow(
   title: String,
   subtitle: String,
   onClick: () -> Unit,
+  modifier: Modifier = Modifier,
 ) {
   Row(
-    modifier = Modifier
+    modifier = modifier
       .fillMaxWidth()
       .clickable(onClick = onClick)
       .padding(horizontal = 14.dp, vertical = 11.dp),

@@ -55,6 +55,7 @@ import com.example.presentation.screens.BlueprintInfoDialog
 import com.example.presentation.screens.CartScreen
 import com.example.presentation.screens.CategoriesScreen
 import com.example.presentation.screens.CheckoutScreen
+import com.example.presentation.screens.CustomerReviewsScreen
 import com.example.presentation.screens.HomeScreen
 import com.example.presentation.screens.LocationPickerDialog
 import com.example.presentation.screens.MerchantAvailabilityScreen
@@ -109,6 +110,32 @@ class MainActivity : ComponentActivity() {
     setIntent(intent)
     pendingDeepLinkState = BfcNotificationHelper.parseDeepLink(intent)
     BfcNotificationHelper.clearDeepLinkExtras(intent)
+  }
+}
+
+internal fun resolveAdminDeepLinkSection(
+  screen: String?,
+  type: String? = null,
+  category: String? = null,
+): AdminSection {
+  val normScreen = screen?.trim()?.uppercase()
+  val normType = type?.trim()?.uppercase()
+  val normCategory = category?.trim()?.uppercase()
+  return when {
+    normScreen == "ADMIN_CUSTOMER_REVIEWS" ||
+      normType in setOf("CUSTOMER_REVIEW", "MERCHANT_INSTRUCTION", "REVIEW_STATUS_UPDATE") ||
+      normCategory in setOf("CUSTOMER_REVIEW", "MERCHANT_INSTRUCTION", "REVIEW_STATUS_UPDATE") ->
+      AdminSection.CUSTOMER_REVIEWS
+    normScreen == "SUPER_ADMIN_PAYMENT_MANAGEMENT" ||
+      normType == "PAYMENT_PROOF_SUBMITTED" ->
+      AdminSection.PAYMENT_MANAGEMENT
+    normScreen == "SUPER_ADMIN_PLATFORM_PRICING" ->
+      AdminSection.PLATFORM_PRICING
+    normScreen == "DEAL_APPROVAL" || normType == "DEAL_APPROVAL" ->
+      AdminSection.DEAL_APPROVALS
+    normScreen == "PRICE_APPROVAL" || normType == "PRICE_APPROVAL" ->
+      AdminSection.PRICE_APPROVALS
+    else -> AdminSection.ORDERS
   }
 }
 
@@ -172,6 +199,7 @@ fun BfcCustomerApp(
       when (superAdminViewModel.uiState.value.selectedSection) {
         AdminSection.ORDERS -> superAdminOpsViewModel.refreshOrders()
         AdminSection.MERCHANTS -> superAdminViewModel.refreshMerchants()
+        AdminSection.CUSTOMER_REVIEWS -> superAdminOpsViewModel.refreshCustomerReviews()
         else -> superAdminViewModel.refreshMetrics()
       }
     }
@@ -217,8 +245,9 @@ fun BfcCustomerApp(
     if (link != null && uiState.customerAccount != null) {
       viewModel.handleNotificationDeepLink(link)
       if (uiState.customerAccount?.role == UserRole.SUPER_ADMIN) {
-        superAdminViewModel.selectSection(AdminSection.ORDERS)
-        superAdminOpsViewModel.onSectionSelected(AdminSection.ORDERS)
+        val targetSection = resolveAdminDeepLinkSection(screen = link.screen)
+        superAdminViewModel.selectSection(targetSection)
+        superAdminOpsViewModel.onSectionSelected(targetSection)
         link.notificationId?.let { superAdminViewModel.markAdminNotificationRead(it) }
         superAdminViewModel.setNotificationCenterVisible(false)
       }
@@ -302,6 +331,16 @@ fun BfcCustomerApp(
                 onLogout = viewModel::logout,
                 onOpenNotifications = { viewModel.setNotificationsSheetVisible(true) },
                 onOpenAvailability = { viewModel.openMerchantAvailabilityScreen(true) },
+                onUpsertDeal = { req, onDone -> viewModel.upsertMerchantDeal(req, onDone) },
+                onToggleDealPause = { dealId, paused -> viewModel.toggleMerchantDealPause(dealId, paused) },
+                onRefreshDeals = viewModel::refreshMerchantDeals,
+                onRefreshInstructions = viewModel::refreshMerchantInstructions,
+                onRespondToInstruction = viewModel::respondToMerchantInstruction,
+                onSelectTab = viewModel::selectMerchantTab,
+                onSubmitProductPricing = viewModel::submitMerchantProductPricing,
+                onToggleVariantActive = viewModel::toggleMerchantVariantActive,
+                onReorderVariants = viewModel::reorderMerchantVariants,
+                onDeleteDraftVariant = viewModel::deleteDraftMerchantVariant,
               )
             }
           }
@@ -452,8 +491,13 @@ fun BfcCustomerApp(
             onNotificationClick = { notif ->
               superAdminViewModel.markAdminNotificationRead(notif.id)
               superAdminViewModel.setNotificationCenterVisible(false)
-              superAdminViewModel.selectSection(AdminSection.ORDERS)
-              superAdminOpsViewModel.onSectionSelected(AdminSection.ORDERS)
+              val targetSection = resolveAdminDeepLinkSection(
+                screen = notif.actionScreen,
+                type = notif.type,
+                category = notif.category,
+              )
+              superAdminViewModel.selectSection(targetSection)
+              superAdminOpsViewModel.onSectionSelected(targetSection)
             },
             onDismiss = { superAdminViewModel.setNotificationCenterVisible(false) },
           )
@@ -495,11 +539,13 @@ fun BfcCustomerApp(
                 transitionSpec = {
                   val enteringDetail = targetState is BfcRoute.ProductDetail ||
                     targetState is BfcRoute.OfferDetail ||
+                    targetState is BfcRoute.DealDetail ||
                     targetState is BfcRoute.ProductListing ||
                     targetState == BfcRoute.Cart ||
                     targetState == BfcRoute.Checkout ||
                     targetState == BfcRoute.Login ||
                     targetState == BfcRoute.Signup ||
+                    targetState == BfcRoute.CustomerReviews ||
                     targetState is BfcRoute.OrderTracking ||
                     targetState is BfcRoute.OrderConfirmation
 
@@ -530,12 +576,14 @@ fun BfcCustomerApp(
                     onOfferClick = { offer -> viewModel.openOfferDetail(offer.id) },
                     onProductClick = { product -> viewModel.openProductDetail(product.id) },
                     onQuickAddProduct = { product ->
-                      if (product.supportsHalfAndFull) {
+                      if (product.hasMultipleCustomerOptions) {
                         viewModel.openProductDetail(product.id)
                       } else {
                         viewModel.addProductToCart(product)
                       }
                     },
+                    onDealClick = { dealId -> viewModel.openDealDetail(dealId) },
+                    onRetryPromotions = { viewModel.refreshLocationPromotions() },
                   )
 
                   BfcRoute.Categories -> CategoriesScreen(
@@ -553,7 +601,7 @@ fun BfcCustomerApp(
                     onCartClick = viewModel::openCart,
                     onProductClick = { product -> viewModel.openProductDetail(product.id) },
                     onQuickAddProduct = { product ->
-                      if (product.supportsHalfAndFull) {
+                      if (product.hasMultipleCustomerOptions) {
                         viewModel.openProductDetail(product.id)
                       } else {
                         viewModel.addProductToCart(product)
@@ -564,6 +612,12 @@ fun BfcCustomerApp(
                   is BfcRoute.ProductDetail -> {
                     val product = uiState.products.firstOrNull { it.id == route.productId }
                       ?: uiState.products.first()
+                    val otherProducts = remember(uiState.products, product.id, product.categoryId) {
+                      val availableOthers = uiState.products.filter { it.id != product.id && it.isAvailable }
+                      val sameCategory = availableOthers.filter { it.categoryId == product.categoryId }
+                      val remaining = availableOthers.filter { it.categoryId != product.categoryId }
+                      sameCategory + remaining
+                    }
                     ProductDetailScreen(
                       product = product,
                       cartCount = uiState.totalCartCount,
@@ -573,6 +627,15 @@ fun BfcCustomerApp(
                         viewModel.addProductToCart(p, size, qty)
                         viewModel.navigateBack()
                       },
+                      onAddVariantToCart = { p, variant, qty ->
+                        viewModel.addProductToCart(p, variant, qty)
+                        viewModel.navigateBack()
+                      },
+                      allProducts = uiState.products,
+                      categoryRelationships = uiState.categoryRelationships,
+                      galleryConfig = uiState.galleryConfig,
+                      otherProducts = otherProducts,
+                      onProductClick = { other -> viewModel.openProductDetail(other.id) },
                     )
                   }
 
@@ -593,6 +656,18 @@ fun BfcCustomerApp(
                       onCartClick = viewModel::openCart,
                       onAddOfferToCart = { selected ->
                         viewModel.addSpecialOfferToCart(selected)
+                        viewModel.navigateTo(BfcRoute.Cart)
+                      },
+                    )
+                  }
+
+                  is BfcRoute.DealDetail -> {
+                    com.example.presentation.screens.DealDetailScreen(
+                      deal = uiState.selectedDealDetail ?: uiState.locationPromotions.firstOrNull { it.dealId == route.dealId },
+                      isLoading = uiState.isLoadingDealDetail,
+                      onBack = viewModel::navigateBack,
+                      onAddDealToCart = { selected ->
+                        viewModel.addMerchantDealToCart(selected)
                         viewModel.navigateTo(BfcRoute.Cart)
                       },
                     )
@@ -642,6 +717,7 @@ fun BfcCustomerApp(
                     onUpdateInstructions = viewModel::updateDeliveryInstructions,
                     onPlaceOrder = viewModel::placeOrder,
                     onSelectPaymentMethod = viewModel::selectPaymentMethod,
+                    onSelectPaymentProvider = viewModel::selectPaymentProvider,
                     onApplyRewardCode = viewModel::applyRewardCode,
                   )
 
@@ -658,6 +734,24 @@ fun BfcCustomerApp(
                           else "GPS pin shared with rider (demo)"
                         )
                       },
+                      enabledPaymentAccounts = uiState.enabledPaymentAccounts,
+                      selectedPaymentProvider = uiState.selectedPaymentProvider,
+                      paymentTxnRefDraft = uiState.paymentTxnRefDraft,
+                      paymentEvidencePathDraft = uiState.paymentEvidencePathDraft,
+                      isSubmittingPaymentProof = uiState.isSubmittingPaymentProof,
+                      isUploadingPaymentEvidence = uiState.isUploadingPaymentEvidence,
+                      paymentEvidenceLocalLabel = uiState.paymentEvidenceLocalLabel,
+                      paymentEvidenceUploadError = uiState.paymentEvidenceUploadError,
+                      paymentProofSubmitted = order.dbOrderUuid != null &&
+                        order.dbOrderUuid in uiState.paymentProofSubmittedForOrderIds,
+                      onSelectPaymentProvider = viewModel::selectPaymentProvider,
+                      onUpdateTxnRef = viewModel::updatePaymentTxnRef,
+                      onUpdateEvidencePath = viewModel::updatePaymentEvidencePath,
+                      onUploadEvidence = viewModel::uploadPaymentEvidence,
+                      onClearEvidence = viewModel::clearPaymentEvidence,
+                      onSubmitPaymentProof = { uuid -> viewModel.submitPaymentProof(uuid) },
+                      supportContact = uiState.supportContact,
+                      onActionFeedback = viewModel::showMessage,
                     )
                   }
 
@@ -677,6 +771,23 @@ fun BfcCustomerApp(
                       onCallRider = { viewModel.showMessage("Calling Rider ${order.riderName} (demo)") },
                       onOpenRiderChat = { order.dbOrderUuid?.let(viewModel::openOrderChat) },
                       onRefreshLiveOrder = viewModel::refreshLiveOrders,
+                      supportContact = uiState.supportContact,
+                      enabledPaymentAccounts = uiState.enabledPaymentAccounts,
+                      selectedPaymentProvider = uiState.selectedPaymentProvider,
+                      paymentTxnRefDraft = uiState.paymentTxnRefDraft,
+                      paymentEvidencePathDraft = uiState.paymentEvidencePathDraft,
+                      isSubmittingPaymentProof = uiState.isSubmittingPaymentProof,
+                      isUploadingPaymentEvidence = uiState.isUploadingPaymentEvidence,
+                      paymentEvidenceLocalLabel = uiState.paymentEvidenceLocalLabel,
+                      paymentEvidenceUploadError = uiState.paymentEvidenceUploadError,
+                      paymentProofSubmitted = order.dbOrderUuid != null &&
+                        order.dbOrderUuid in uiState.paymentProofSubmittedForOrderIds,
+                      onSelectPaymentProvider = viewModel::selectPaymentProvider,
+                      onUpdateTxnRef = viewModel::updatePaymentTxnRef,
+                      onUploadEvidence = viewModel::uploadPaymentEvidence,
+                      onClearEvidence = viewModel::clearPaymentEvidence,
+                      onSubmitPaymentProof = { uuid -> viewModel.submitPaymentProof(uuid) },
+                      onActionFeedback = viewModel::showMessage,
                     )
                     uiState.orderChatState?.let { chat ->
                       com.example.presentation.screens.OrderChatDialog(
@@ -694,6 +805,7 @@ fun BfcCustomerApp(
                     onBack = { viewModel.selectBottomTab(BottomNavTab.HOME) },
                     onLoginClick = { viewModel.navigateTo(BfcRoute.Login) },
                     onOrdersClick = { viewModel.selectBottomTab(BottomNavTab.ORDERS) },
+                    onCustomerReviewsClick = viewModel::openCustomerReviews,
                     onOpenLocationSheet = { viewModel.setLocationSheetVisible(true) },
                     onOpenSupportMessage = { viewModel.showMessage("Support: support@bfcpak.com • BFCpak.com") },
                     onOpenBlueprintDialog = { viewModel.setBlueprintDialogVisible(true) },
@@ -703,6 +815,15 @@ fun BfcCustomerApp(
                     onSetDefaultAddress = viewModel::setDefaultAddress,
                     onSubmitOnboarding = viewModel::submitMerchantOnboarding,
                     onLogoutClick = viewModel::logout,
+                  )
+
+                  BfcRoute.CustomerReviews -> CustomerReviewsScreen(
+                    uiState = uiState,
+                    onBack = viewModel::navigateBack,
+                    onLoginClick = { viewModel.navigateTo(BfcRoute.Login) },
+                    onRefresh = viewModel::refreshCustomerReviews,
+                    onSubmitReview = viewModel::submitCustomerReview,
+                    onClearFeedback = viewModel::clearReviewFeedback,
                   )
                 }
               }

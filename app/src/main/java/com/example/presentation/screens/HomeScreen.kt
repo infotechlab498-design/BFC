@@ -113,6 +113,8 @@ fun HomeScreen(
   onOfferClick: (SpecialOffer) -> Unit,
   onProductClick: (Product) -> Unit,
   onQuickAddProduct: (Product) -> Unit,
+  onDealClick: (String) -> Unit = {},
+  onRetryPromotions: () -> Unit = {},
   modifier: Modifier = Modifier,
   listState: LazyListState = rememberLazyListState(),
 ) {
@@ -399,12 +401,97 @@ fun HomeScreen(
               }
             }
 
-            AutoSlidingOffersCarousel(
-              offers = uiState.specialOffers.take(3),
-              horizontalPadding = resp.horizontalPadding,
-              isTabletOrLarger = resp.isTabletOrLarger,
-              onOfferClick = onOfferClick,
-            )
+            when {
+              uiState.locationPromotions.isNotEmpty() -> {
+                DynamicPromotionsCarousel(
+                  deals = uiState.locationPromotions,
+                  horizontalPadding = resp.horizontalPadding,
+                  onDealClick = onDealClick,
+                )
+              }
+              uiState.isSupabaseLive && uiState.isLoadingPromotions -> {
+                Surface(
+                  shape = RoundedCornerShape(18.dp),
+                  color = BfcWhite,
+                  border = BorderStroke(1.dp, BfcBorder),
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = resp.horizontalPadding)
+                    .height(148.dp)
+                    .testTag("home_promotions_loading"),
+                ) {
+                  Box(contentAlignment = Alignment.Center) {
+                    androidx.compose.material3.CircularProgressIndicator(color = BfcRed)
+                  }
+                }
+              }
+              uiState.isSupabaseLive && uiState.promotionsError != null -> {
+                Surface(
+                  shape = RoundedCornerShape(18.dp),
+                  color = BfcWhite,
+                  border = BorderStroke(1.dp, BfcBorder),
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = resp.horizontalPadding)
+                    .testTag("home_promotions_error"),
+                ) {
+                  Row(
+                    modifier = Modifier.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                  ) {
+                    Text(
+                      text = uiState.promotionsError,
+                      style = MaterialTheme.typography.bodySmall,
+                      color = BfcMutedText,
+                      modifier = Modifier.weight(1f),
+                    )
+                    androidx.compose.material3.TextButton(
+                      onClick = onRetryPromotions,
+                      modifier = Modifier.height(48.dp),
+                    ) {
+                      Text("Retry", color = BfcRed, fontWeight = FontWeight.Bold)
+                    }
+                  }
+                }
+              }
+              uiState.isSupabaseLive -> {
+                Surface(
+                  shape = RoundedCornerShape(18.dp),
+                  color = BfcWhite,
+                  border = BorderStroke(1.dp, BfcBorder),
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = resp.horizontalPadding)
+                    .testTag("home_promotions_empty"),
+                ) {
+                  Column(
+                    modifier = Modifier.padding(16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                  ) {
+                    Text(
+                      text = "No active deals in ${uiState.selectedLocation} right now.",
+                      style = MaterialTheme.typography.bodyMedium,
+                      color = BfcCharcoal,
+                      fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                      text = "Check back soon or switch delivery area.",
+                      style = MaterialTheme.typography.bodySmall,
+                      color = BfcMutedText,
+                    )
+                  }
+                }
+              }
+              else -> {
+                AutoSlidingOffersCarousel(
+                  offers = uiState.specialOffers.take(3),
+                  horizontalPadding = resp.horizontalPadding,
+                  isTabletOrLarger = resp.isTabletOrLarger,
+                  onOfferClick = onOfferClick,
+                )
+              }
+            }
           }
         }
       }
@@ -883,5 +970,112 @@ private fun CategoryAvatarTile(
       maxLines = 1,
       overflow = TextOverflow.Ellipsis,
     )
+  }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun DynamicPromotionsCarousel(
+  deals: List<com.example.domain.model.LocationPromotionDeal>,
+  horizontalPadding: androidx.compose.ui.unit.Dp,
+  onDealClick: (String) -> Unit,
+) {
+  val pagerState = rememberPagerState(pageCount = { deals.size })
+  LaunchedEffect(deals.size) {
+    if (deals.size > 1) {
+      while (true) {
+        delay(4500L)
+        pagerState.animateScrollToPage((pagerState.currentPage + 1) % deals.size)
+      }
+    }
+  }
+  Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    HorizontalPager(
+      state = pagerState,
+      contentPadding = PaddingValues(horizontal = horizontalPadding),
+      pageSpacing = 12.dp,
+      modifier = Modifier.fillMaxWidth().testTag("home_dynamic_promotions_slider"),
+    ) { page ->
+      val deal = deals[page]
+      Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = BfcWhite,
+        border = BorderStroke(1.dp, BfcBorder),
+        modifier = Modifier
+          .fillMaxWidth()
+          .height(156.dp)
+          .clip(RoundedCornerShape(18.dp))
+          .clickable { onDealClick(deal.dealId) }
+          .testTag("promo_deal_slide_${deal.dealId}"),
+      ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+          coil.compose.AsyncImage(
+            model = deal.coverImageUrl ?: com.example.R.drawable.img_deal_hero_banner,
+            placeholder = androidx.compose.ui.res.painterResource(com.example.R.drawable.img_deal_hero_banner),
+            error = androidx.compose.ui.res.painterResource(com.example.R.drawable.img_deal_hero_banner),
+            contentDescription = deal.title,
+            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+          )
+          Box(
+            modifier = Modifier
+              .fillMaxSize()
+              .background(
+                Brush.horizontalGradient(
+                  colors = listOf(Color(0xDD1A1A1A), Color(0x661A1A1A), Color.Transparent),
+                ),
+              ),
+          )
+          Column(
+            modifier = Modifier
+              .align(Alignment.CenterStart)
+              .padding(16.dp)
+              .fillMaxWidth(0.72f),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            Surface(shape = RoundedCornerShape(8.dp), color = BfcRed) {
+              Text(
+                text = deal.badgeLabel,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = BfcWhite,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+              )
+            }
+            Text(
+              text = deal.title,
+              style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+              color = BfcWhite,
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+              text = "${com.example.domain.model.PricingCalculator.formatPkr(deal.customerDealPricePkr)} • ${deal.merchantDisplayLabel}",
+              style = MaterialTheme.typography.labelMedium,
+              color = Color(0xFFF3F4F6),
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+        }
+      }
+    }
+    if (deals.size > 1) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.Center,
+      ) {
+        repeat(deals.size) { idx ->
+          val active = pagerState.currentPage == idx
+          Box(
+            modifier = Modifier
+              .padding(horizontal = 3.dp)
+              .height(6.dp)
+              .width(if (active) 18.dp else 6.dp)
+              .clip(CircleShape)
+              .background(if (active) BfcRed else BfcBorder),
+          )
+        }
+      }
+    }
   }
 }

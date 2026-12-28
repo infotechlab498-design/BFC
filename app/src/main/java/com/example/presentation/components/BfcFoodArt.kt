@@ -28,7 +28,14 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.draw.alpha
 import coil.compose.AsyncImage
+import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.example.domain.model.ProductVisualKind
 import com.example.ui.theme.BarlowCondensedFamily
@@ -163,9 +170,6 @@ fun BfcDoodleOverlay(modifier: Modifier = Modifier) {
   }
 }
 
-/**
- * Loads original studio food photography asynchronously via Coil 2 with crossfade & memory caching.
- */
 @Composable
 fun BfcFoodPhoto(
   @DrawableRes resId: Int,
@@ -173,19 +177,66 @@ fun BfcFoodPhoto(
   modifier: Modifier = Modifier,
   contentScale: ContentScale = ContentScale.Crop,
 ) {
-  val context = LocalContext.current
-  val previewPainter = if (LocalInspectionMode.current) painterResource(resId) else null
-  AsyncImage(
-    model = ImageRequest.Builder(context)
-      .data(resId)
-      .crossfade(220)
-      .build(),
+  BfcFoodPhoto(
+    imageUrl = null,
+    fallbackResId = resId,
     contentDescription = contentDescription,
-    placeholder = previewPainter,
-    error = previewPainter,
+    modifier = modifier,
     contentScale = contentScale,
-    modifier = modifier.background(BfcSurfaceVariant),
+    targetSizePx = null,
   )
+}
+
+/**
+ * Loads remote product photography or bundled studio food photography via Coil 2
+ * with memory/disk caching, optional thumbnail downsampling, loading shimmer tint,
+ * and automatic drawable fallback so broken or empty images never appear.
+ */
+@Composable
+fun BfcFoodPhoto(
+  imageUrl: String?,
+  @DrawableRes fallbackResId: Int,
+  contentDescription: String?,
+  modifier: Modifier = Modifier,
+  contentScale: ContentScale = ContentScale.Crop,
+  targetSizePx: Int? = null,
+) {
+  val context = LocalContext.current
+  val trimmedUrl = imageUrl?.trim()?.takeIf { it.isNotBlank() }
+  val previewPainter = if (LocalInspectionMode.current) painterResource(fallbackResId) else null
+  val fallbackPainter = painterResource(fallbackResId)
+  var isLoading by remember(trimmedUrl, fallbackResId) { mutableStateOf(trimmedUrl != null) }
+
+  val model = remember(trimmedUrl, fallbackResId, targetSizePx, context) {
+    ImageRequest.Builder(context)
+      .data(trimmedUrl ?: fallbackResId)
+      .crossfade(220)
+      .memoryCachePolicy(CachePolicy.ENABLED)
+      .diskCachePolicy(CachePolicy.ENABLED)
+      .apply {
+        if (targetSizePx != null && targetSizePx > 0) {
+          size(targetSizePx)
+        }
+      }
+      .build()
+  }
+
+  Box(modifier = modifier.background(BfcSurfaceVariant)) {
+    AsyncImage(
+      model = model,
+      contentDescription = contentDescription,
+      placeholder = previewPainter ?: fallbackPainter,
+      error = fallbackPainter,
+      fallback = fallbackPainter,
+      contentScale = contentScale,
+      onLoading = { isLoading = true },
+      onSuccess = { isLoading = false },
+      onError = { isLoading = false },
+      modifier = Modifier
+        .fillMaxSize()
+        .alpha(if (isLoading && trimmedUrl != null) 0.72f else 1f),
+    )
+  }
 }
 
 /**

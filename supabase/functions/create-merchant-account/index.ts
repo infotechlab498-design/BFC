@@ -149,6 +149,57 @@ Deno.serve(async (req) => {
       return jsonResponse({ error: `Merchant config insert failed (rolled back): ${cfgErr.message}` }, 500);
     }
 
+    // Resolve initial merchant-specific platform charge percentage:
+    // use explicit authorized override from Super Admin if supplied, otherwise read current onboarding default from app_settings.
+    let initialChargePercent = 15.0;
+    const rawCharge = body.platform_charge_percent;
+    if (rawCharge !== undefined && rawCharge !== null && String(rawCharge).trim() !== "") {
+      const parsed = Number(rawCharge);
+      if (!Number.isFinite(parsed) || parsed < 0 || parsed > 200) {
+        await admin.from("merchant_private_configs").delete().eq("merchant_id", merchantId);
+        await admin.from("merchants").delete().eq("id", merchantId);
+        await admin.auth.admin.deleteUser(newUid);
+        return jsonResponse({ error: "Invalid platform_charge_percent (must be between 0 and 200)." }, 400);
+      }
+      initialChargePercent = Math.round(parsed * 100) / 100;
+    } else {
+      const { data: markupSetting } = await admin
+        .from("app_settings")
+        .select("value")
+        .eq("key", "platform_markup_config")
+        .maybeSingle();
+      const configured = Number((markupSetting?.value as Record<string, unknown> | null)?.markup_percent);
+      if (Number.isFinite(configured) && configured >= 0 && configured <= 200) {
+        initialChargePercent = Math.round(configured * 100) / 100;
+      }
+    }
+
+    const effectiveFromIso = new Date().toISOString();
+    const { data: callerMeta } = await admin
+      .from("profiles")
+      .select("email")
+      .eq("id", userData.user.id)
+      .maybeSingle();
+    const creatorEmail = String(callerMeta?.email ?? userData.user.email ?? "super-admin");
+
+    const { error: chargeErr } = await admin.from("merchant_platform_charges").insert({
+      merchant_id: merchantId,
+      charge_percent: initialChargePercent,
+      effective_from: effectiveFromIso,
+      effective_to: null,
+      version: 1,
+      is_active: true,
+      created_by_uid: userData.user.id,
+      created_by_email: creatorEmail,
+      reason: "Initial merchant platform charge seeded at account creation",
+    });
+    if (chargeErr) {
+      await admin.from("merchant_private_configs").delete().eq("merchant_id", merchantId);
+      await admin.from("merchants").delete().eq("id", merchantId);
+      await admin.auth.admin.deleteUser(newUid);
+      return jsonResponse({ error: `Merchant platform charge seed failed (rolled back): ${chargeErr.message}` }, 500);
+    }
+
     if (areaIds.length > 0) {
       const { error: areaErr } = await admin.from("delivery_area_merchants").upsert(
         areaIds.map((areaId) => ({ area_id: areaId, merchant_id: merchantId, is_active: true })),
@@ -194,10 +245,27 @@ Deno.serve(async (req) => {
       // Full rollback so no orphaned merchant or Auth user remains
       await admin.from("merchant_products").delete().eq("merchant_id", merchantId);
       await admin.from("delivery_area_merchants").delete().eq("merchant_id", merchantId);
+      await admin.from("merchant_platform_charges").delete().eq("merchant_id", merchantId);
       await admin.from("merchant_private_configs").delete().eq("merchant_id", merchantId);
       await admin.from("merchants").delete().eq("id", merchantId);
       await admin.auth.admin.deleteUser(newUid);
       return jsonResponse({ error: `Profile link failed (rolled back): ${linkErr.message}` }, 500);
+    }
+
+    // Record immutable charge history after account creation is committed
+    const { error: chargeHistErr } = await admin.from("merchant_platform_charge_history").insert({
+      merchant_id: merchantId,
+      old_charge_percent: null,
+      new_charge_percent: initialChargePercent,
+      old_version: null,
+      new_version: 1,
+      effective_from: effectiveFromIso,
+      changed_by_uid: userData.user.id,
+      changed_by_email: creatorEmail,
+      reason: "Initial merchant platform charge seeded at account creation",
+    });
+    if (chargeHistErr) {
+      warnings.push(`Charge history warning: ${chargeHistErr.message}`);
     }
 
     // Write immutable audit log (ZERO plaintext password stored!)
@@ -207,7 +275,13 @@ Deno.serve(async (req) => {
       action: "CREATE_MERCHANT_ACCOUNT",
       target_table: "merchants",
       target_id: merchantId,
-      after_state: { business_name: businessName, owner_name: ownerName, email, area_ids: areaIds },
+      after_state: {
+        business_name: businessName,
+        owner_name: ownerName,
+        email,
+        area_ids: areaIds,
+        initial_platform_charge_percent: initialChargePercent,
+      },
       reason: "Created via Super Admin dashboard",
     });
     if (auditErr) {
@@ -218,6 +292,7 @@ Deno.serve(async (req) => {
       merchant_id: merchantId,
       owner_uid: newUid,
       email,
+      initial_platform_charge_percent: initialChargePercent,
       status: "ACTIVE",
       warnings,
       message: "Merchant account created. Share login credentials securely; password is never stored in plaintext.",

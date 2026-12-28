@@ -44,6 +44,7 @@ import com.example.data.supabase.AdminCategoryRowDto
 import com.example.data.supabase.AdminPriceHistoryRowDto
 import com.example.data.supabase.AdminProductRowDto
 import com.example.data.supabase.AdminSupplyPriceRowDto
+import com.example.data.supabase.AdminSupplyVariantDto
 import com.example.data.supabase.BFC_IMAGE_KEY_PRESETS
 import com.example.data.supabase.RpcAdminSetAreaOverrideRequest
 import com.example.data.supabase.RpcAdminUpsertCategoryRequest
@@ -391,19 +392,37 @@ internal fun SupplyPriceReviewDialog(
   isMutating: Boolean,
   onDismiss: () -> Unit,
   onConfirm: (String) -> Unit,
+  variant: AdminSupplyVariantDto? = null,
 ) {
   var reason by remember { mutableStateOf("") }
+  val targetDesc = if (variant != null) {
+    val vLabel = variant.pendingDisplayName?.takeIf { it.isNotBlank() } ?: variant.displayName
+    "${row.merchantName} — ${row.productName} ($vLabel)"
+  } else {
+    "${row.merchantName} — ${row.productName}"
+  }
   AlertDialog(
     onDismissRequest = onDismiss,
     containerColor = BfcWhite,
-    title = { Text(if (approve) "Approve Supply Price" else "Reject Supply Price", fontWeight = FontWeight.Bold, color = BfcCharcoal) },
+    title = {
+      Text(
+        text = when {
+          variant != null && approve -> "Approve Variant Price"
+          variant != null -> "Reject Variant Price"
+          approve -> "Approve Supply Price"
+          else -> "Reject Supply Price"
+        },
+        fontWeight = FontWeight.Bold,
+        color = BfcCharcoal,
+      )
+    },
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
           text = if (approve) {
-            "Activates the proposed supply price for ${row.merchantName} — ${row.productName} and appends an immutable record to price_lists."
+            "Activates the proposed supply price for $targetDesc and appends an immutable record to price_lists."
           } else {
-            "Rejects the pending change for ${row.merchantName} — ${row.productName} (any previously approved price stays active) and notifies the merchant."
+            "Rejects the pending change for $targetDesc (any previously approved price stays active) and notifies the merchant."
           },
           style = MaterialTheme.typography.bodySmall,
           color = BfcMutedText,

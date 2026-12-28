@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.DeliveryDining
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -142,6 +143,50 @@ fun SuperAdminOrdersContent(
             }
             Text("${order.merchantName} • ${order.areaName} • ${order.createdLabel}", style = MaterialTheme.typography.bodySmall, color = BfcMutedText)
             Text("Status: ${order.status.replace("_", " ")} • ${order.paymentMethod} (${order.paymentStatus}) • Rider: ${order.riderName ?: "Unassigned"}", style = MaterialTheme.typography.labelSmall, color = BfcCharcoal)
+            if (order.unpaidRiskFlag) {
+              Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = BfcRedSoft,
+                border = BorderStroke(1.dp, BfcRed.copy(alpha = 0.6f)),
+                modifier = Modifier.fillMaxWidth().testTag("admin_order_unpaid_risk_${order.orderUuid}"),
+              ) {
+                Row(
+                  modifier = Modifier.padding(10.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  Icon(Icons.Filled.WarningAmber, contentDescription = null, tint = BfcRed, modifier = Modifier.size(18.dp))
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                      text = order.unpaidRiskLabel ?: "UNPAID — PAYMENT NOT VERIFIED",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = BfcRed,
+                      fontWeight = FontWeight.ExtraBold,
+                    )
+                    Text(
+                      text = order.provisionalMerchantWarning
+                        ?: "DO NOT PREPARE OR DISPATCH — WAITING FOR PAYMENT VERIFICATION",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = BfcCharcoal,
+                    )
+                  }
+                }
+              }
+            } else if (order.paymentMethod.equals("PREPAID", ignoreCase = true) && !order.unpaidRiskClearedAt.isNullOrBlank()) {
+              Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = BfcSuccessSoft,
+                modifier = Modifier.testTag("admin_order_paid_verified_${order.orderUuid}"),
+              ) {
+                Text(
+                  text = "PAYMENT VERIFIED",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = BfcSuccess,
+                  fontWeight = FontWeight.Bold,
+                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+              }
+            }
             if (!order.availabilityHoldReason.isNullOrBlank()) {
               Surface(
                 shape = RoundedCornerShape(10.dp),
@@ -176,7 +221,10 @@ fun SuperAdminOrdersContent(
             }
             if (order.items.isNotEmpty()) {
               Text(
-                text = order.items.joinToString(", ") { "${it.qty}× ${it.name}" },
+                text = order.items.joinToString(", ") { item ->
+                  val opt = item.variantLabel?.takeIf { it.isNotBlank() } ?: item.size.takeIf { it.isNotBlank() }
+                  if (opt != null) "${item.qty}× ${item.name} ($opt)" else "${item.qty}× ${item.name}"
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = BfcMutedText,
                 maxLines = 2,

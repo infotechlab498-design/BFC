@@ -4,6 +4,7 @@ import com.example.R
 import com.example.domain.model.AppNotification
 import com.example.domain.model.CartItem
 import com.example.domain.model.CategoryId
+import com.example.domain.model.CategoryRelationshipRule
 import com.example.domain.model.CustomerOrder
 import com.example.domain.model.FoodCategory
 import com.example.domain.model.OrderStatus
@@ -24,6 +25,7 @@ interface BfcRepository {
   fun getDefaultAddresses(): List<SavedAddress>
   fun getSeedOrders(): List<CustomerOrder>
   fun getNotifications(): List<AppNotification>
+  fun getCategoryRelationships(): List<CategoryRelationshipRule> = emptyList()
 }
 
 class DemoBfcRepository : BfcRepository {
@@ -691,5 +693,20 @@ class DemoBfcRepository : BfcRepository {
       timeAgo = "2 hrs ago",
       isUnread = false,
     ),
+  )
+
+  override fun getCategoryRelationships(): List<CategoryRelationshipRule> = listOf(
+    CategoryRelationshipRule("demo_pizza_drinks", CategoryId.PIZZA, CategoryId.DRINKS, "Cool Drinks", 1, true, 3, "You May Also Like — Cool Drinks"),
+    CategoryRelationshipRule("demo_pizza_burgers", CategoryId.PIZZA, CategoryId.BURGERS, "Burgers", 2, true, 3, "Pair With Crispy Burgers"),
+    CategoryRelationshipRule("demo_burgers_drinks", CategoryId.BURGERS, CategoryId.DRINKS, "Cool Drinks", 1, true, 3, "You May Also Like — Cool Drinks"),
+    CategoryRelationshipRule("demo_burgers_fries", CategoryId.BURGERS, CategoryId.FRIES, "Fries", 2, true, 3, "Add Crispy Fries"),
+    CategoryRelationshipRule("demo_rolls_drinks", CategoryId.ROLLS, CategoryId.DRINKS, "Cool Drinks", 1, true, 3, "Cool Drinks With Your Roll"),
+    CategoryRelationshipRule("demo_rolls_fries", CategoryId.ROLLS, CategoryId.FRIES, "Fries", 2, true, 2, "Add Crispy Fries"),
+    CategoryRelationshipRule("demo_shawarma_drinks", CategoryId.SHAWARMA, CategoryId.DRINKS, "Cool Drinks", 1, true, 3, "Refreshing Cool Drinks"),
+    CategoryRelationshipRule("demo_chicken_fries", CategoryId.CHICKEN, CategoryId.FRIES, "Fries", 1, true, 3, "Crispy Fries & Sides"),
+    CategoryRelationshipRule("demo_chicken_drinks", CategoryId.CHICKEN, CategoryId.DRINKS, "Cool Drinks", 2, true, 3, "Cool Drinks"),
+    CategoryRelationshipRule("demo_fries_drinks", CategoryId.FRIES, CategoryId.DRINKS, "Cool Drinks", 1, true, 3, "Cool Drinks"),
+    CategoryRelationshipRule("demo_drinks_pizza", CategoryId.DRINKS, CategoryId.PIZZA, "Pizza", 1, true, 3, "Hot Fresh Pizzas"),
+    CategoryRelationshipRule("demo_deals_drinks", CategoryId.DEALS, CategoryId.DRINKS, "Cool Drinks", 1, true, 3, "Add Extra Cool Drinks"),
   )
 }

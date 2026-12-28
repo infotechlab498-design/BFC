@@ -1,5 +1,6 @@
 package com.example.data.supabase
 
+import okhttp3.RequestBody
 import retrofit2.http.Body
 import retrofit2.http.DELETE
 import retrofit2.http.GET
@@ -7,6 +8,7 @@ import retrofit2.http.Header
 import retrofit2.http.Headers
 import retrofit2.http.PATCH
 import retrofit2.http.POST
+import retrofit2.http.Path
 import retrofit2.http.Query
 
 interface SupabaseApiService {
@@ -448,4 +450,189 @@ interface SupabaseApiService {
 
   @POST("rest/v1/rpc/admin_get_merchants_availability_overview")
   suspend fun adminGetMerchantsAvailabilityOverview(): List<AdminMerchantAvailabilityOverviewDto>
+
+  // ---- Phase 15: Dynamic Markup, Merchant Deals, Area Promotions & Delivery Pricing ----
+
+  @POST("rest/v1/rpc/get_location_promotions")
+  suspend fun getLocationPromotions(@Body body: RpcGetLocationPromotionsRequest): List<PublicPromotionDealDto>
+
+  @POST("rest/v1/rpc/get_public_deal_detail")
+  suspend fun getPublicDealDetail(@Body body: RpcGetPublicDealDetailRequest): PublicDealDetailDto
+
+  @POST("rest/v1/rpc/quote_delivery_fee")
+  suspend fun quoteDeliveryFee(@Body body: RpcQuoteDeliveryFeeRequest): DeliveryQuoteDto
+
+  @POST("rest/v1/rpc/submit_merchant_base_price_decimal")
+  suspend fun submitMerchantBasePriceDecimal(@Body body: RpcSubmitBasePriceDecimalRequest)
+
+  @POST("rest/v1/rpc/merchant_list_my_deals")
+  suspend fun merchantListMyDeals(): List<MerchantDealRowDto>
+
+  @POST("rest/v1/rpc/merchant_upsert_deal")
+  suspend fun merchantUpsertDeal(@Body body: RpcMerchantUpsertDealRequest): Map<String, Any?>
+
+  @POST("rest/v1/rpc/merchant_toggle_deal_pause")
+  suspend fun merchantToggleDealPause(@Body body: RpcMerchantToggleDealPauseRequest)
+
+  @POST("rest/v1/rpc/admin_get_platform_pricing_settings")
+  suspend fun adminGetPlatformPricingSettings(): AdminPlatformPricingSettingsDto
+
+  @POST("rest/v1/rpc/admin_update_platform_markup")
+  suspend fun adminUpdatePlatformMarkup(@Body body: RpcAdminUpdatePlatformMarkupRequest): Map<String, Any?>
+
+  @POST("rest/v1/rpc/admin_list_deals")
+  suspend fun adminListDeals(@Body body: RpcAdminListDealsRequest): List<MerchantDealRowDto>
+
+  @POST("rest/v1/rpc/admin_review_deal")
+  suspend fun adminReviewDeal(@Body body: RpcAdminReviewDealRequest): Map<String, Any?>
+
+  @POST("rest/v1/rpc/admin_set_deal_promotion")
+  suspend fun adminSetDealPromotion(@Body body: RpcAdminSetDealPromotionRequest)
+
+  @POST("rest/v1/rpc/admin_list_delivery_pricing_rules")
+  suspend fun adminListDeliveryPricingRules(): List<DeliveryPricingRuleDto>
+
+  @POST("rest/v1/rpc/admin_upsert_delivery_pricing_rule")
+  suspend fun adminUpsertDeliveryPricingRule(@Body body: RpcAdminUpsertDeliveryPricingRuleRequest): Map<String, Any?>
+
+  @POST("rest/v1/rpc/admin_get_delivery_pricing_history")
+  suspend fun adminGetDeliveryPricingHistory(@Body body: Map<String, Int>): List<DeliveryPricingHistoryDto>
+
+  @POST("rest/v1/rpc/admin_get_financial_breakdown")
+  suspend fun adminGetFinancialBreakdown(@Body body: RpcAdminMetricsRequest): FinancialBreakdownDto
+
+  @POST("functions/v1/calculate-route-distance")
+  suspend fun edgeCalculateRouteDistance(@Body body: EdgeRouteDistanceRequest): EdgeRouteDistanceResponse
+
+  // ---- Phase 15 Extension: Platform Payment Receiving Accounts & Merchant-Specific Charges ----
+
+  @POST("rest/v1/rpc/get_enabled_payment_accounts")
+  suspend fun getEnabledPaymentAccounts(): List<PublicPaymentAccountDto>
+
+  @POST("storage/v1/object/payment-evidence/{objectPath}")
+  suspend fun uploadPaymentEvidence(
+    @Path(value = "objectPath", encoded = true) objectPath: String,
+    @Header("Content-Type") contentType: String,
+    @Header("x-upsert") upsert: String = "false",
+    @Body body: RequestBody,
+  ): Map<String, Any?>
+
+  @POST("rest/v1/rpc/submit_customer_payment_proof")
+  suspend fun submitCustomerPaymentProof(@Body body: RpcSubmitCustomerPaymentProofRequest): Map<String, Any?>
+
+  @POST("rest/v1/rpc/admin_list_payment_accounts")
+  suspend fun adminListPaymentAccounts(): List<AdminPaymentAccountDto>
+
+  @POST("rest/v1/rpc/admin_upsert_payment_account")
+  suspend fun adminUpsertPaymentAccount(@Body body: RpcAdminUpsertPaymentAccountRequest): Map<String, Any?>
+
+  @POST("rest/v1/rpc/admin_get_payment_account_history")
+  suspend fun adminGetPaymentAccountHistory(@Body body: Map<String, Int>): List<PaymentAccountHistoryDto>
+
+  @POST("rest/v1/rpc/admin_list_pending_prepaid_submissions")
+  suspend fun adminListPendingPrepaidSubmissions(@Body body: RpcAdminListPrepaidSubmissionsRequest): List<PrepaidPaymentSubmissionDto>
+
+  @POST("rest/v1/rpc/admin_reject_prepaid_payment")
+  suspend fun adminRejectPrepaidPayment(@Body body: RpcAdminRejectPrepaidPaymentRequest)
+
+  @POST("rest/v1/rpc/admin_list_merchant_platform_charges")
+  suspend fun adminListMerchantPlatformCharges(): List<MerchantPlatformChargeRowDto>
+
+  @POST("rest/v1/rpc/admin_upsert_merchant_platform_charge")
+  suspend fun adminUpsertMerchantPlatformCharge(@Body body: RpcAdminUpsertMerchantChargeRequest): Map<String, Any?>
+
+  @POST("rest/v1/rpc/admin_get_merchant_platform_charge_history")
+  suspend fun adminGetMerchantPlatformChargeHistory(@Body body: RpcAdminMerchantChargeHistoryRequest): List<MerchantPlatformChargeHistoryDto>
+
+  // ---- Private Customer Review & Merchant Improvement System (Migration 015) ----
+
+  @POST("rest/v1/rpc/get_reviewable_merchants")
+  suspend fun getReviewableMerchants(): List<ReviewableMerchantDto>
+
+  @POST("rest/v1/rpc/submit_customer_review")
+  suspend fun submitCustomerReview(@Body body: RpcSubmitCustomerReviewRequest): Map<String, Any?>
+
+  @POST("rest/v1/rpc/list_my_customer_reviews")
+  suspend fun listMyCustomerReviews(): List<CustomerReviewItemDto>
+
+  @POST("rest/v1/rpc/admin_list_customer_reviews")
+  suspend fun adminListCustomerReviews(@Body body: RpcAdminListReviewsRequest): List<AdminCustomerReviewRowDto>
+
+  @POST("rest/v1/rpc/admin_get_customer_review_detail")
+  suspend fun adminGetCustomerReviewDetail(@Body body: RpcReviewIdRequest): AdminCustomerReviewDetailDto
+
+  @POST("rest/v1/rpc/admin_update_customer_review_status")
+  suspend fun adminUpdateCustomerReviewStatus(@Body body: RpcAdminUpdateReviewStatusRequest): Map<String, Any?>
+
+  @POST("rest/v1/rpc/admin_add_customer_review_note")
+  suspend fun adminAddCustomerReviewNote(@Body body: RpcAdminAddReviewNoteRequest): Map<String, Any?>
+
+  @POST("rest/v1/rpc/admin_issue_merchant_instruction")
+  suspend fun adminIssueMerchantInstruction(@Body body: RpcAdminIssueMerchantInstructionRequest): Map<String, Any?>
+
+  @POST("rest/v1/rpc/merchant_list_my_improvement_instructions")
+  suspend fun merchantListMyImprovementInstructions(): List<MerchantImprovementInstructionDto>
+
+  @POST("rest/v1/rpc/merchant_respond_to_instruction")
+  suspend fun merchantRespondToInstruction(@Body body: RpcMerchantRespondInstructionRequest): Map<String, Any?>
+
+  // ---- Phase 17: Flexible Product Pricing Modes, Variants & Support Contact ----
+
+  @POST("rest/v1/rpc/get_public_catalog_pricing")
+  suspend fun getPublicCatalogPricing(@Body body: RpcGetPublicCatalogPricingRequest): List<PublicCatalogPricingDto>
+
+  @POST("rest/v1/rpc/merchant_get_my_pricing_catalog")
+  suspend fun merchantGetMyPricingCatalog(): List<MerchantPricingCatalogItemDto>
+
+  @POST("rest/v1/rpc/merchant_submit_product_pricing")
+  suspend fun merchantSubmitProductPricing(@Body body: RpcMerchantSubmitProductPricingRequest): Map<String, Any?>
+
+  @POST("rest/v1/rpc/merchant_toggle_variant_active")
+  suspend fun merchantToggleVariantActive(@Body body: RpcMerchantToggleVariantActiveRequest)
+
+  @POST("rest/v1/rpc/merchant_reorder_variants")
+  suspend fun merchantReorderVariants(@Body body: RpcMerchantReorderVariantsRequest)
+
+  @POST("rest/v1/rpc/merchant_delete_draft_variant")
+  suspend fun merchantDeleteDraftVariant(@Body body: RpcVariantIdRequest)
+
+  @POST("rest/v1/rpc/admin_review_product_pricing")
+  suspend fun adminReviewProductPricing(@Body body: RpcAdminReviewProductPricingRequest)
+
+  @POST("rest/v1/rpc/get_public_support_contact")
+  suspend fun getPublicSupportContact(): PublicSupportContactDto
+
+  @POST("rest/v1/rpc/admin_upsert_support_contact")
+  suspend fun adminUpsertSupportContact(@Body body: RpcAdminUpsertSupportContactRequest): PublicSupportContactDto
+
+  // ---- Phase 18: Product Gallery, Customization Settings & Category Relationships ----
+
+  @POST("rest/v1/rpc/get_public_product_experience_config")
+  suspend fun getPublicProductExperienceConfig(): PublicProductExperienceConfigDto
+
+  @POST("storage/v1/object/product-images/{objectPath}")
+  suspend fun uploadPublicProductImage(
+    @Path(value = "objectPath", encoded = true) objectPath: String,
+    @Header("Content-Type") contentType: String,
+    @Header("x-upsert") upsert: String = "true",
+    @Body body: RequestBody,
+  ): Map<String, Any?>
+
+  @POST("rest/v1/rpc/admin_list_product_gallery")
+  suspend fun adminListProductGallery(@Body body: RpcProductIdRequest): List<ProductGalleryImageDto>
+
+  @POST("rest/v1/rpc/admin_save_product_gallery")
+  suspend fun adminSaveProductGallery(@Body body: RpcAdminSaveProductGalleryRequest): List<ProductGalleryImageDto>
+
+  @POST("rest/v1/rpc/admin_list_category_relationships")
+  suspend fun adminListCategoryRelationships(): List<CategoryRelationshipDto>
+
+  @POST("rest/v1/rpc/admin_upsert_category_relationship")
+  suspend fun adminUpsertCategoryRelationship(@Body body: RpcAdminUpsertCategoryRelationshipRequest): CategoryRelationshipDto
+
+  @POST("rest/v1/rpc/admin_delete_category_relationship")
+  suspend fun adminDeleteCategoryRelationship(@Body body: RpcAdminDeleteCategoryRelationshipRequest)
+
+  @POST("rest/v1/rpc/admin_reorder_category_relationships")
+  suspend fun adminReorderCategoryRelationships(@Body body: RpcAdminReorderCategoryRelationshipsRequest)
 }

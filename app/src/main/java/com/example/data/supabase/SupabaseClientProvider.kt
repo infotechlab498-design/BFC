@@ -110,10 +110,15 @@ object SupabaseClientProvider {
         val clientKey = SupabaseConfig.anonKey
         val accessToken = session?.accessToken?.takeIf { it.isNotBlank() }
 
+        val requestContentType = chain.request().header("Content-Type")
+          ?: chain.request().body?.contentType()?.toString()
+
         val builder = chain.request().newBuilder()
           .header("apikey", clientKey)
-          .header("Content-Type", "application/json")
           .header("Accept", "application/json")
+        if (requestContentType.isNullOrBlank()) {
+          builder.header("Content-Type", "application/json")
+        }
 
         // New Supabase publishable keys (sb_publishable_*) are opaque, not JWTs:
         // only attach Authorization: Bearer for a real user JWT or legacy eyJ anon JWT.

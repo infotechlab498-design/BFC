@@ -897,11 +897,60 @@ fun SuperAdminSettingsContent(
   opsState: SuperAdminOpsUiState,
   onRefresh: () -> Unit,
   onUpsertSetting: (RpcAdminUpsertSettingRequest, (Boolean) -> Unit) -> Unit,
+  onUpsertSupportContact: (whatsappNumber: String, displayLabel: String, isEnabled: Boolean, reason: String, (Boolean) -> Unit) -> Unit = { _, _, _, _, _ -> },
 ) {
   var editing by remember { mutableStateOf<AdminAppSettingRowDto?>(null) }
   var showCreate by remember { mutableStateOf(false) }
+  var showWhatsappDialog by remember { mutableStateOf(false) }
 
   LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    item {
+      val sc = opsState.supportContact
+      Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = BfcWhite,
+        border = BorderStroke(1.dp, if (sc?.isAvailable == true) BfcSuccess.copy(alpha = 0.45f) else BfcBorder),
+        modifier = Modifier.fillMaxWidth().testTag("admin_whatsapp_support_card"),
+      ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+              Icon(Icons.Filled.Chat, contentDescription = null, tint = BfcSuccess, modifier = Modifier.size(20.dp))
+              Text(
+                text = sc?.displayLabel?.ifBlank { "Official WhatsApp Payment Support" } ?: "Official WhatsApp Payment Support",
+                style = MaterialTheme.typography.titleSmall,
+                color = BfcCharcoal,
+                fontWeight = FontWeight.Bold,
+              )
+            }
+            StatusTag(
+              label = if (sc?.isAvailable == true) "ENABLED" else "DISABLED",
+              isPositive = sc?.isAvailable == true,
+              isWarning = false,
+            )
+          }
+          Text(
+            text = if (!sc?.whatsappNumber.isNullOrBlank()) {
+              "WhatsApp #: ${sc?.whatsappNumber}"
+            } else {
+              "Not configured — Contact BFC on WhatsApp button stays hidden in customer checkout."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = BfcMutedText,
+          )
+          OutlinedButton(
+            onClick = { showWhatsappDialog = true },
+            enabled = !opsState.isMutating,
+            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("admin_edit_whatsapp_support_button"),
+          ) {
+            Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp), tint = BfcCharcoal)
+            Spacer(Modifier.width(6.dp))
+            Text("Configure WhatsApp Support", color = BfcCharcoal, fontWeight = FontWeight.Bold)
+          }
+        }
+      }
+    }
+
     item {
       Button(
         onClick = { showCreate = true },
@@ -937,6 +986,19 @@ fun SuperAdminSettingsContent(
     }
   }
 
+  if (showWhatsappDialog) {
+    EditSupportContactDialog(
+      current = opsState.supportContact,
+      isMutating = opsState.isMutating,
+      onDismiss = { showWhatsappDialog = false },
+      onSave = { number, label, enabled, reason ->
+        onUpsertSupportContact(number, label, enabled, reason) { ok ->
+          if (ok) showWhatsappDialog = false
+        }
+      },
+    )
+  }
+
   if (showCreate || editing != null) {
     SettingEditorDialog(
       existing = editing,
@@ -945,6 +1007,76 @@ fun SuperAdminSettingsContent(
       onSave = { req -> onUpsertSetting(req) { ok -> if (ok) { showCreate = false; editing = null } } },
     )
   }
+}
+
+@Composable
+private fun EditSupportContactDialog(
+  current: com.example.domain.model.PublicSupportContact?,
+  isMutating: Boolean,
+  onDismiss: () -> Unit,
+  onSave: (whatsappNumber: String, displayLabel: String, isEnabled: Boolean, reason: String) -> Unit,
+) {
+  var number by remember(current) { mutableStateOf(current?.whatsappNumber.orEmpty()) }
+  var displayLabel by remember(current) { mutableStateOf(current?.displayLabel ?: "BFC Payment Support") }
+  var isEnabled by remember(current) { mutableStateOf(current?.isEnabled ?: false) }
+  var reason by remember { mutableStateOf("") }
+  val digitsCount = number.count { it.isDigit() }
+  val canSave = !isMutating &&
+    reason.trim().length >= 3 &&
+    (!isEnabled || digitsCount >= 10)
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("Official WhatsApp Payment Support", fontWeight = FontWeight.Bold) },
+    text = {
+      Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+          Text("Show WhatsApp button to customers", style = MaterialTheme.typography.bodyMedium, color = BfcCharcoal)
+          Switch(checked = isEnabled, onCheckedChange = { isEnabled = it })
+        }
+        OutlinedTextField(
+          value = number,
+          onValueChange = { number = it },
+          label = { Text("WhatsApp Number (e.g. +923001234567)") },
+          singleLine = true,
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+          modifier = Modifier.fillMaxWidth().testTag("whatsapp_support_number_input"),
+        )
+        OutlinedTextField(
+          value = displayLabel,
+          onValueChange = { displayLabel = it },
+          label = { Text("Support Label") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+          value = reason,
+          onValueChange = { reason = it },
+          label = { Text("Audit Reason (min 3 chars)") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth().testTag("whatsapp_support_reason_input"),
+        )
+      }
+    },
+    confirmButton = {
+      Button(
+        onClick = {
+          onSave(
+            number.trim(),
+            displayLabel.trim().ifBlank { "BFC Payment Support" },
+            isEnabled,
+            reason.trim(),
+          )
+        },
+        enabled = canSave,
+        colors = ButtonDefaults.buttonColors(containerColor = BfcRed),
+        modifier = Modifier.height(48.dp).testTag("whatsapp_support_save_button"),
+      ) { Text("Save Support Contact") }
+    },
+    dismissButton = {
+      TextButton(onClick = onDismiss, modifier = Modifier.height(48.dp)) { Text("Cancel") }
+    },
+  )
 }
 
 @Composable

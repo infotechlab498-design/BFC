@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.supabase.AdminCategoryRowDto
 import com.example.data.supabase.AdminProductRowDto
 import com.example.data.supabase.AdminSupplyPriceRowDto
+import com.example.data.supabase.AdminSupplyVariantDto
 import com.example.data.supabase.RpcAdminSetAreaOverrideRequest
 import com.example.data.supabase.RpcAdminUpsertCategoryRequest
 import com.example.data.supabase.RpcAdminUpsertProductRequest
@@ -485,11 +486,11 @@ fun SuperAdminPriceApprovalsContent(
   uiState: SuperAdminUiState,
   onFilterChange: (String) -> Unit,
   onRefresh: () -> Unit,
-  onReview: (merchantId: String, productId: String, approve: Boolean, reason: String, (Boolean) -> Unit) -> Unit,
+  onReview: (merchantId: String, productId: String, approve: Boolean, reason: String, variantId: String?, (Boolean) -> Unit) -> Unit,
   onLoadPriceHistory: (productId: String?, merchantId: String?) -> Unit,
   onClearPriceHistory: () -> Unit,
 ) {
-  var pendingReview by remember { mutableStateOf<Pair<AdminSupplyPriceRowDto, Boolean>?>(null) }
+  var pendingReview by remember { mutableStateOf<Triple<AdminSupplyPriceRowDto, AdminSupplyVariantDto?, Boolean>?>(null) }
   var historyTitle by remember { mutableStateOf<String?>(null) }
 
   LazyColumn(
@@ -500,7 +501,7 @@ fun SuperAdminPriceApprovalsContent(
     item {
       Surface(shape = RoundedCornerShape(12.dp), color = BfcInfoBlueSoft, modifier = Modifier.fillMaxWidth()) {
         Text(
-          text = "Internal Only: Supply prices are NEVER visible to customers. Approving a proposal writes an immutable snapshot into price_lists and leaves previous orders unchanged.",
+          text = "Internal Only: Supply prices are NEVER visible to customers. Approving a product or variant writes an immutable record into price_lists and leaves previous orders unchanged.",
           style = MaterialTheme.typography.bodySmall,
           color = BfcCharcoal,
           modifier = Modifier.padding(10.dp),
@@ -551,8 +552,10 @@ fun SuperAdminPriceApprovalsContent(
         SupplyPriceReviewCard(
           row = row,
           isMutating = uiState.isMutating,
-          onApprove = { pendingReview = row to true },
-          onReject = { pendingReview = row to false },
+          onApprove = { pendingReview = Triple(row, null, true) },
+          onReject = { pendingReview = Triple(row, null, false) },
+          onApproveVariant = { variant -> pendingReview = Triple(row, variant, true) },
+          onRejectVariant = { variant -> pendingReview = Triple(row, variant, false) },
           onHistory = {
             historyTitle = "${row.merchantName} • ${row.productName}"
             onLoadPriceHistory(row.productId, row.merchantId)
@@ -562,14 +565,15 @@ fun SuperAdminPriceApprovalsContent(
     }
   }
 
-  pendingReview?.let { (row, approve) ->
+  pendingReview?.let { (row, variant, approve) ->
     SupplyPriceReviewDialog(
       row = row,
+      variant = variant,
       approve = approve,
       isMutating = uiState.isMutating,
       onDismiss = { pendingReview = null },
       onConfirm = { reason ->
-        onReview(row.merchantId, row.productId, approve, reason) { ok ->
+        onReview(row.merchantId, row.productId, approve, reason, variant?.variantId) { ok ->
           if (ok) pendingReview = null
         }
       },
@@ -595,6 +599,8 @@ private fun SupplyPriceReviewCard(
   isMutating: Boolean,
   onApprove: () -> Unit,
   onReject: () -> Unit,
+  onApproveVariant: (AdminSupplyVariantDto) -> Unit,
+  onRejectVariant: (AdminSupplyVariantDto) -> Unit,
   onHistory: () -> Unit,
 ) {
   val isPending = row.hasPendingPriceChange || row.approvalStatus == "PENDING"
@@ -606,6 +612,7 @@ private fun SupplyPriceReviewCard(
 
   val proposedStd = row.pendingSupplyStandardPkr ?: row.approvedSupplyStandardPkr
   val marginStd = proposedStd?.let { row.baseRetailPricePkr - it }
+  val activeMode = row.pendingPricingMode?.takeIf { it.isNotBlank() } ?: row.pricingMode
 
   Surface(
     shape = RoundedCornerShape(16.dp),
@@ -617,11 +624,24 @@ private fun SupplyPriceReviewCard(
       Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
         Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
           Text(row.productName, style = MaterialTheme.typography.titleMedium, color = BfcCharcoal, fontWeight = FontWeight.Bold)
-          Text(row.merchantName, style = MaterialTheme.typography.bodySmall, color = BfcMutedText)
+          Text("${row.merchantName} • Mode: $activeMode", style = MaterialTheme.typography.bodySmall, color = BfcMutedText)
         }
         Box(modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(bg).padding(horizontal = 10.dp, vertical = 4.dp)) {
           Text(lbl, style = MaterialTheme.typography.labelSmall, color = fg, fontWeight = FontWeight.Bold)
         }
+      }
+
+      if (activeMode == "HALF_FULL") {
+        val hLbl = row.pendingHalfLabel?.takeIf { it.isNotBlank() } ?: row.halfLabel
+        val fLbl = row.pendingFullLabel?.takeIf { it.isNotBlank() } ?: row.fullLabel
+        val hOn = row.pendingIsHalfActive ?: row.isHalfActive
+        val fOn = row.pendingIsFullActive ?: row.isFullActive
+        Text(
+          text = "Options: $hLbl (${if (hOn) "Active" else "Off"}) / $fLbl (${if (fOn) "Active" else "Off"})",
+          style = MaterialTheme.typography.labelSmall,
+          color = BfcInfoBlue,
+          fontWeight = FontWeight.SemiBold,
+        )
       }
 
       Column(
@@ -633,7 +653,22 @@ private fun SupplyPriceReviewCard(
         if (row.pendingSupplyStandardPkr != null || row.pendingSupplyHalfPkr != null || row.pendingSupplyFullPkr != null) {
           PriceCompareRow("Proposed Supply", row.pendingSupplyStandardPkr, row.pendingSupplyHalfPkr, row.pendingSupplyFullPkr, BfcOrange)
         }
-        if (marginStd != null && row.baseRetailPricePkr > 0) {
+        val activeMarkup = row.currentPlatformMarkupPercent ?: row.appliedMarkupPercent
+        val calcMarkupAmt = row.previewMarkupAmountStdPkr ?: row.approvedMarkupStdPkr
+        val calcCustPrice = row.previewCustomerPriceStdPkr ?: row.approvedCustomerStdPkr
+        if (activeMarkup != null && calcCustPrice != null) {
+          val markupBd = java.math.BigDecimal.valueOf(activeMarkup)
+          val amtBd = calcMarkupAmt?.let { java.math.BigDecimal.valueOf(it) }
+          val custBd = java.math.BigDecimal.valueOf(calcCustPrice)
+          Text(
+            text = "Dynamic Markup (${com.example.domain.model.PricingCalculator.formatPercent(markupBd)}): " +
+              (amtBd?.let { "+${com.example.domain.model.PricingCalculator.formatPkr(it)} → " } ?: "") +
+              "Customer ${com.example.domain.model.PricingCalculator.formatPkr(custBd)}",
+            style = MaterialTheme.typography.labelMedium,
+            color = BfcSuccess,
+            fontWeight = FontWeight.Bold,
+          )
+        } else if (marginStd != null && row.baseRetailPricePkr > 0) {
           val pct = (marginStd * 100) / row.baseRetailPricePkr
           Text(
             text = "Gross Margin (Std): ${formatPkrLong(marginStd.toLong())} ($pct%)",
@@ -641,6 +676,80 @@ private fun SupplyPriceReviewCard(
             color = if (marginStd > 0) BfcSuccess else BfcRed,
             fontWeight = FontWeight.Bold,
           )
+        }
+      }
+
+      if (row.variants.isNotEmpty()) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text(
+            text = "Product Variants (${row.variants.size})",
+            style = MaterialTheme.typography.labelMedium,
+            color = BfcCharcoal,
+            fontWeight = FontWeight.Bold,
+          )
+          row.variants.sortedBy { it.sortOrder }.forEach { v ->
+            val vPending = v.hasPendingChange || v.approvalStatus == "PENDING"
+            val vName = v.pendingDisplayName?.takeIf { it.isNotBlank() } ?: v.displayName
+            val vMeasure = v.pendingSizeMeasurement?.takeIf { it.isNotBlank() } ?: v.sizeMeasurement
+            val vBase = v.pendingBasePricePkr ?: v.merchantBasePricePkr
+            val vCust = v.previewCustomerPricePkr ?: v.approvedCustomerPricePkr
+            val vMarkup = v.previewMarkupAmountPkr ?: v.approvedMarkupAmountPkr
+            Surface(
+              shape = RoundedCornerShape(10.dp),
+              color = BfcBackground,
+              border = BorderStroke(1.dp, if (vPending) BfcOrange.copy(alpha = 0.4f) else BfcBorder),
+              modifier = Modifier.fillMaxWidth().testTag("admin_variant_row_${v.variantId}"),
+            ) {
+              Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                  Text(
+                    text = if (vMeasure.isNotBlank()) "$vName ($vMeasure)" else vName,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Bold,
+                    color = BfcCharcoal,
+                    modifier = Modifier.weight(1f),
+                  )
+                  Text(
+                    text = v.approvalStatus + if (!v.isActive) " • INACTIVE" else "",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (vPending) BfcOrange else if (v.approvalStatus == "APPROVED") BfcSuccess else BfcRed,
+                    fontWeight = FontWeight.Bold,
+                  )
+                }
+                val baseText = vBase?.let { com.example.domain.model.PricingCalculator.formatPkr(java.math.BigDecimal.valueOf(it)) } ?: "—"
+                val custText = vCust?.let { com.example.domain.model.PricingCalculator.formatPkr(java.math.BigDecimal.valueOf(it)) } ?: "—"
+                val markupText = vMarkup?.let { com.example.domain.model.PricingCalculator.formatPkr(java.math.BigDecimal.valueOf(it)) } ?: "—"
+                Text(
+                  text = "Base $baseText • Markup +$markupText → Customer $custText",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = BfcSuccess,
+                )
+                if (!v.rejectionReason.isNullOrBlank()) {
+                  Text("Rejection: ${v.rejectionReason}", style = MaterialTheme.typography.labelSmall, color = BfcRed)
+                }
+                if (vPending) {
+                  Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                      onClick = { onRejectVariant(v) },
+                      enabled = !isMutating,
+                      border = BorderStroke(1.dp, BfcRed.copy(alpha = 0.6f)),
+                      modifier = Modifier.weight(1f).height(48.dp).testTag("admin_reject_variant_${v.variantId}"),
+                    ) {
+                      Text("Reject Variant", color = BfcRed, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                    }
+                    Button(
+                      onClick = { onApproveVariant(v) },
+                      enabled = !isMutating,
+                      colors = ButtonDefaults.buttonColors(containerColor = BfcSuccess),
+                      modifier = Modifier.weight(1f).height(48.dp).testTag("admin_approve_variant_${v.variantId}"),
+                    ) {
+                      Text("Approve Variant", color = BfcWhite, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                    }
+                  }
+                }
+              }
+            }
+          }
         }
       }
 

@@ -70,6 +70,30 @@ data class SuperAdminOpsUiState(
   val reportCsvPreview: String = "",
   val settings: List<AdminAppSettingRowDto> = emptyList(),
   val activeCustomerLoyalty: AdminCustomerLoyaltyDetailDto? = null,
+  // Phase 15: Dynamic Platform Markup, Merchant Deal Approvals, Delivery Pricing & Financial Breakdown
+  val platformPricing: com.example.domain.model.PlatformPricingSettings? = null,
+  val adminDeals: List<com.example.domain.model.MerchantDeal> = emptyList(),
+  val adminDealsStatusFilter: String = "PENDING",
+  val deliveryPricingRules: List<com.example.domain.model.DeliveryPricingRule> = emptyList(),
+  val deliveryPricingHistory: List<com.example.domain.model.DeliveryPricingHistoryEntry> = emptyList(),
+  val financialBreakdown: com.example.domain.model.FinancialBreakdown? = null,
+  // Phase 15 Extension: Platform Payment Receiving Accounts & Merchant-Specific Charges
+  val paymentAccounts: List<com.example.domain.model.AdminPaymentAccount> = emptyList(),
+  val paymentAccountHistory: List<com.example.domain.model.PaymentAccountHistoryEntry> = emptyList(),
+  val prepaidSubmissions: List<com.example.domain.model.PrepaidPaymentSubmission> = emptyList(),
+  val prepaidSubmissionFilter: String = "PENDING_VERIFICATION",
+  val merchantCharges: List<com.example.domain.model.MerchantPlatformChargeRow> = emptyList(),
+  val activeMerchantChargeHistory: List<com.example.domain.model.MerchantPlatformChargeHistoryEntry> = emptyList(),
+  val selectedChargeMerchantId: String? = null,
+  // Private Customer Review & Merchant Improvement Management
+  val customerReviews: List<com.example.domain.model.AdminCustomerReviewRow> = emptyList(),
+  val reviewMerchantFilter: String = "ALL",
+  val reviewCategoryFilter: String = "ALL",
+  val reviewStatusFilter: String = "ALL",
+  val reviewDateFilter: AdminDateFilter? = null,
+  val activeReviewDetail: com.example.domain.model.AdminCustomerReviewDetail? = null,
+  // Phase 17: Dynamic WhatsApp payment support contact
+  val supportContact: com.example.domain.model.PublicSupportContact? = null,
   // Shared status
   val isLoading: Boolean = false,
   val isMutating: Boolean = false,
@@ -98,7 +122,21 @@ class SuperAdminOpsViewModel(
         if (s.riders.isEmpty()) refreshRiders()
       }
       AdminSection.RIDERS -> if (s.riders.isEmpty()) refreshRiders()
-      AdminSection.FINANCE -> if (s.financeSummary == null) refreshFinance()
+      AdminSection.FINANCE -> {
+        if (s.financeSummary == null) refreshFinance()
+        if (s.financialBreakdown == null) refreshFinancialBreakdown()
+      }
+      AdminSection.PLATFORM_PRICING -> if (s.platformPricing == null) refreshPlatformPricing()
+      AdminSection.DEAL_APPROVALS -> if (s.adminDeals.isEmpty()) refreshAdminDeals()
+      AdminSection.DELIVERY_PRICING -> {
+        if (s.deliveryPricingRules.isEmpty()) refreshDeliveryPricing()
+      }
+      AdminSection.PAYMENT_MANAGEMENT -> {
+        if (s.paymentAccounts.isEmpty()) refreshPaymentManagement()
+      }
+      AdminSection.MERCHANT_CHARGES -> {
+        if (s.merchantCharges.isEmpty()) refreshMerchantCharges()
+      }
       AdminSection.COD_RECONCILIATION -> if (s.codPayments.isEmpty()) refreshCodPayments()
       AdminSection.SETTLEMENTS -> if (s.settlements.isEmpty()) refreshSettlements()
       AdminSection.EXPENSES -> if (s.expenses.isEmpty()) refreshExpenses()
@@ -107,10 +145,14 @@ class SuperAdminOpsViewModel(
         if (s.supportThreads.isEmpty()) refreshSupportThreads()
         if (s.complaints.isEmpty()) refreshComplaints()
       }
+      AdminSection.CUSTOMER_REVIEWS -> if (s.customerReviews.isEmpty()) refreshCustomerReviews()
       AdminSection.DELIVERY_AREAS -> if (s.adminAreas.isEmpty()) refreshAreas()
       AdminSection.OFFERS -> if (s.offers.isEmpty()) refreshOffers()
       AdminSection.REPORTS -> if (s.reportRows.isEmpty()) refreshReport()
-      AdminSection.SETTINGS -> if (s.settings.isEmpty()) refreshSettings()
+      AdminSection.SETTINGS -> {
+        if (s.settings.isEmpty()) refreshSettings()
+        if (s.supportContact == null) refreshSupportContact()
+      }
       else -> Unit
     }
   }
@@ -119,16 +161,22 @@ class SuperAdminOpsViewModel(
     when (section) {
       AdminSection.ORDERS -> { refreshOrders(); refreshRiders() }
       AdminSection.RIDERS -> refreshRiders()
-      AdminSection.FINANCE -> refreshFinance()
+      AdminSection.FINANCE -> { refreshFinance(); refreshFinancialBreakdown() }
+      AdminSection.PLATFORM_PRICING -> refreshPlatformPricing()
+      AdminSection.DEAL_APPROVALS -> refreshAdminDeals()
+      AdminSection.DELIVERY_PRICING -> refreshDeliveryPricing()
+      AdminSection.PAYMENT_MANAGEMENT -> refreshPaymentManagement()
+      AdminSection.MERCHANT_CHARGES -> refreshMerchantCharges()
       AdminSection.COD_RECONCILIATION -> refreshCodPayments()
       AdminSection.SETTLEMENTS -> refreshSettlements()
       AdminSection.EXPENSES -> refreshExpenses()
       AdminSection.CUSTOMERS -> refreshCustomers()
       AdminSection.CHATS -> { refreshSupportThreads(); refreshComplaints() }
+      AdminSection.CUSTOMER_REVIEWS -> refreshCustomerReviews()
       AdminSection.DELIVERY_AREAS -> refreshAreas()
       AdminSection.OFFERS -> refreshOffers()
       AdminSection.REPORTS -> refreshReport()
-      AdminSection.SETTINGS -> refreshSettings()
+      AdminSection.SETTINGS -> { refreshSettings(); refreshSupportContact() }
       else -> Unit
     }
   }
@@ -161,7 +209,14 @@ class SuperAdminOpsViewModel(
 
   fun verifyPrepaidPayment(orderId: String, txRef: String, amountPaidPkr: Int, notes: String, onDone: (Boolean) -> Unit) =
     mutateOp("Prepaid payment verified. Ready for approval.", onDone) {
-      repository.verifyPrepaidPayment(orderId, txRef, amountPaidPkr, notes).also { if (it.isSuccess) refreshOrders() }
+      repository.verifyPrepaidPayment(orderId, txRef, amountPaidPkr, notes).also {
+        if (it.isSuccess) {
+          refreshOrders()
+          if (_uiState.value.prepaidSubmissions.isNotEmpty() || _uiState.value.paymentAccounts.isNotEmpty()) {
+            refreshPrepaidSubmissions()
+          }
+        }
+      }
     }
 
   fun approveAndDispatchOrder(orderId: String, notes: String, onDone: (Boolean) -> Unit) {
@@ -407,6 +462,276 @@ class SuperAdminOpsViewModel(
     mutateOp("Platform setting saved and logged.", onDone) {
       repository.upsertAppSetting(req).also { if (it.isSuccess) refreshSettings() }
     }
+
+  fun refreshSupportContact() = loadOp {
+    repository.getSupportContact().onSuccess { contact ->
+      _uiState.update { it.copy(supportContact = contact, errorMessage = null) }
+    }
+  }
+
+  fun upsertSupportContact(
+    whatsappNumber: String,
+    displayLabel: String,
+    isEnabled: Boolean,
+    reason: String,
+    onDone: (Boolean) -> Unit,
+  ) = mutateOp("WhatsApp payment support contact saved and logged.", onDone) {
+    repository.upsertSupportContact(whatsappNumber, displayLabel, isEnabled, reason).map { saved ->
+      _uiState.update { it.copy(supportContact = saved) }
+      refreshSettings()
+    }
+  }
+
+  // ---- Phase 15: Dynamic Platform Markup, Deal Approvals, Delivery Pricing & Financial Breakdown ----
+
+  fun refreshPlatformPricing() = loadOp {
+    repository.getPlatformPricingSettings().onSuccess { cfg ->
+      _uiState.update { it.copy(platformPricing = cfg, errorMessage = null) }
+    }
+  }
+
+  fun updatePlatformMarkup(markupPercent: Double, reason: String, onDone: (Boolean) -> Unit) =
+    mutateOp("Platform markup updated and logged. Existing orders & approved prices stay immutable.", onDone) {
+      repository.updatePlatformMarkup(markupPercent, reason).also {
+        if (it.isSuccess) refreshPlatformPricing()
+      }
+    }
+
+  fun setAdminDealsStatusFilter(status: String) {
+    _uiState.update { it.copy(adminDealsStatusFilter = status) }
+    refreshAdminDeals()
+  }
+
+  fun refreshAdminDeals() = loadOp {
+    repository.listAdminDeals(status = _uiState.value.adminDealsStatusFilter).onSuccess { rows ->
+      _uiState.update { it.copy(adminDeals = rows, errorMessage = null) }
+    }
+  }
+
+  fun reviewDeal(dealId: String, approve: Boolean, reason: String, onDone: (Boolean) -> Unit) =
+    mutateOp(if (approve) "Deal approved with active markup snapshot." else "Deal rejected.", onDone) {
+      repository.reviewDeal(dealId, approve, reason).also {
+        if (it.isSuccess) refreshAdminDeals()
+      }
+    }
+
+  fun setDealPromotion(
+    dealId: String,
+    isFeatured: Boolean? = null,
+    promoPriority: Int? = null,
+    isSuspended: Boolean? = null,
+    reason: String = "Updated promotion settings",
+    onDone: (Boolean) -> Unit = {},
+  ) = mutateOp("Deal promotion settings updated.", onDone) {
+    repository.setDealPromotion(dealId, isFeatured, promoPriority, isSuspended, reason).also {
+      if (it.isSuccess) refreshAdminDeals()
+    }
+  }
+
+  fun refreshDeliveryPricing() = loadOp {
+    val rulesRes = repository.listDeliveryPricingRules()
+    val histRes = repository.getDeliveryPricingHistory(30)
+    rulesRes.onSuccess { rules ->
+      _uiState.update { it.copy(deliveryPricingRules = rules, errorMessage = null) }
+    }
+    histRes.onSuccess { hist ->
+      _uiState.update { it.copy(deliveryPricingHistory = hist) }
+    }
+    rulesRes
+  }
+
+  fun upsertDeliveryPricingRule(
+    req: com.example.data.supabase.RpcAdminUpsertDeliveryPricingRuleRequest,
+    onDone: (Boolean) -> Unit,
+  ) = mutateOp("Delivery pricing rule saved and versioned.", onDone) {
+    repository.upsertDeliveryPricingRule(req).also {
+      if (it.isSuccess) refreshDeliveryPricing()
+    }
+  }
+
+  fun refreshFinancialBreakdown() = loadOp {
+    val (startIso, endIso) = computeWindowIso(_uiState.value.financeDateFilter)
+    repository.getFinancialBreakdown(startIso, endIso).onSuccess { br ->
+      _uiState.update { it.copy(financialBreakdown = br, errorMessage = null) }
+    }
+  }
+
+  // ---- Phase 15 Extension: Payment Receiving Accounts & Merchant-Specific Platform Charges ----
+
+  fun refreshPaymentManagement() = loadOp {
+    val accRes = repository.listPaymentAccounts()
+    val histRes = repository.getPaymentAccountHistory(30)
+    val subRes = repository.listPrepaidSubmissions(_uiState.value.prepaidSubmissionFilter, 50)
+    accRes.onSuccess { list -> _uiState.update { it.copy(paymentAccounts = list, errorMessage = null) } }
+    histRes.onSuccess { hist -> _uiState.update { it.copy(paymentAccountHistory = hist) } }
+    subRes.onSuccess { subs -> _uiState.update { it.copy(prepaidSubmissions = subs) } }
+    accRes
+  }
+
+  fun refreshPrepaidSubmissions() = loadOp {
+    repository.listPrepaidSubmissions(_uiState.value.prepaidSubmissionFilter, 50).onSuccess { subs ->
+      _uiState.update { it.copy(prepaidSubmissions = subs, errorMessage = null) }
+    }
+  }
+
+  fun setPrepaidSubmissionFilter(status: String) {
+    _uiState.update { it.copy(prepaidSubmissionFilter = status) }
+    refreshPrepaidSubmissions()
+  }
+
+  fun upsertPaymentAccount(
+    request: com.example.data.supabase.RpcAdminUpsertPaymentAccountRequest,
+    onDone: (Boolean) -> Unit,
+  ) = mutateOp("Payment receiving account saved and logged.", onDone) {
+    repository.upsertPaymentAccount(request).also {
+      if (it.isSuccess) refreshPaymentManagement()
+    }
+  }
+
+  fun rejectPrepaidPayment(
+    orderId: String,
+    reason: String,
+    onDone: (Boolean) -> Unit,
+  ) = mutateOp("Payment submission rejected and logged.", onDone) {
+    repository.rejectPrepaidPayment(orderId, reason).also {
+      if (it.isSuccess) {
+        refreshPrepaidSubmissions()
+        refreshOrders()
+      }
+    }
+  }
+
+  fun refreshMerchantCharges() = loadOp {
+    repository.listMerchantPlatformCharges().onSuccess { rows ->
+      _uiState.update { it.copy(merchantCharges = rows, errorMessage = null) }
+    }
+  }
+
+  fun upsertMerchantPlatformCharge(
+    merchantId: String,
+    chargePercent: Double,
+    reason: String,
+    effectiveFromIso: String? = null,
+    onDone: (Boolean) -> Unit,
+  ) = mutateOp("Merchant platform charge updated. Other merchants & historical orders are unaffected.", onDone) {
+    repository.upsertMerchantPlatformCharge(merchantId, chargePercent, reason, effectiveFromIso).also {
+      if (it.isSuccess) {
+        refreshMerchantCharges()
+        if (_uiState.value.selectedChargeMerchantId == merchantId) {
+          loadMerchantChargeHistory(merchantId)
+        }
+      }
+    }
+  }
+
+  fun loadMerchantChargeHistory(merchantId: String) {
+    _uiState.update { it.copy(selectedChargeMerchantId = merchantId, isLoading = true) }
+    viewModelScope.launch {
+      repository.getMerchantPlatformChargeHistory(merchantId, 30)
+        .onSuccess { hist ->
+          _uiState.update { it.copy(activeMerchantChargeHistory = hist, isLoading = false, errorMessage = null) }
+        }
+        .onFailure { err ->
+          _uiState.update { it.copy(isLoading = false, actionMessage = err.message ?: "Could not load charge history.") }
+        }
+    }
+  }
+
+  fun clearMerchantChargeHistory() {
+    _uiState.update { it.copy(selectedChargeMerchantId = null, activeMerchantChargeHistory = emptyList()) }
+  }
+
+  // ---- Private Customer Review & Merchant Improvement Management ----
+
+  fun updateReviewFilters(
+    merchantId: String = _uiState.value.reviewMerchantFilter,
+    category: String = _uiState.value.reviewCategoryFilter,
+    status: String = _uiState.value.reviewStatusFilter,
+    dateFilter: AdminDateFilter? = _uiState.value.reviewDateFilter,
+  ) {
+    _uiState.update {
+      it.copy(
+        reviewMerchantFilter = merchantId,
+        reviewCategoryFilter = category,
+        reviewStatusFilter = status,
+        reviewDateFilter = dateFilter,
+      )
+    }
+    refreshCustomerReviews()
+  }
+
+  fun clearReviewDateFilter() {
+    _uiState.update { it.copy(reviewDateFilter = null) }
+    refreshCustomerReviews()
+  }
+
+  fun refreshCustomerReviews() = loadOp {
+    val s = _uiState.value
+    val window = s.reviewDateFilter?.let { computeWindowIso(it) }
+    repository.listCustomerReviews(
+      merchantId = s.reviewMerchantFilter,
+      category = s.reviewCategoryFilter,
+      status = s.reviewStatusFilter,
+      startIso = window?.first,
+      endIso = window?.second,
+      limit = 80,
+      offset = 0,
+    ).onSuccess { rows ->
+      _uiState.update { it.copy(customerReviews = rows, errorMessage = null) }
+    }
+  }
+
+  fun openCustomerReviewDetail(reviewId: String) {
+    _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+    viewModelScope.launch {
+      repository.getCustomerReviewDetail(reviewId)
+        .onSuccess { detail ->
+          _uiState.update { it.copy(activeReviewDetail = detail, isLoading = false) }
+        }
+        .onFailure { err ->
+          _uiState.update { it.copy(isLoading = false, actionMessage = err.message ?: "Could not load review details.") }
+        }
+    }
+  }
+
+  fun closeCustomerReviewDetail() {
+    _uiState.update { it.copy(activeReviewDetail = null) }
+  }
+
+  fun updateCustomerReviewStatus(reviewId: String, newStatus: String, reason: String, onDone: (Boolean) -> Unit) =
+    mutateOp("Review status updated and customer notified safely.", onDone) {
+      repository.updateCustomerReviewStatus(reviewId, newStatus, reason).also {
+        if (it.isSuccess) {
+          refreshCustomerReviews()
+          if (_uiState.value.activeReviewDetail?.id == reviewId) openCustomerReviewDetail(reviewId)
+        }
+      }
+    }
+
+  fun addCustomerReviewNote(reviewId: String, noteText: String, onDone: (Boolean) -> Unit) =
+    mutateOp("Private internal note added (hidden from customer & merchant).", onDone) {
+      repository.addCustomerReviewNote(reviewId, noteText).also {
+        if (it.isSuccess) {
+          refreshCustomerReviews()
+          if (_uiState.value.activeReviewDetail?.id == reviewId) openCustomerReviewDetail(reviewId)
+        }
+      }
+    }
+
+  fun issueMerchantInstruction(
+    reviewId: String,
+    title: String,
+    body: String,
+    sharedFeedbackExcerpt: String,
+    onDone: (Boolean) -> Unit,
+  ) = mutateOp("Improvement instruction issued to merchant.", onDone) {
+    repository.issueMerchantInstruction(reviewId, title, body, sharedFeedbackExcerpt).also {
+      if (it.isSuccess) {
+        refreshCustomerReviews()
+        if (_uiState.value.activeReviewDetail?.id == reviewId) openCustomerReviewDetail(reviewId)
+      }
+    }
+  }
 
   fun reset() {
     _uiState.value = SuperAdminOpsUiState()

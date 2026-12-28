@@ -14,6 +14,7 @@ import com.example.data.supabase.PublicServiceAvailabilityDto
 import com.example.data.supabase.SupabaseBfcRepository
 import com.example.data.supabase.SupabaseDeliveryAreaDto
 import com.example.data.supabase.SupabaseRealtimeClient
+import com.example.data.supabase.toDomain
 import com.example.notifications.BfcNotificationHelper
 import com.example.notifications.NotificationDeepLink
 import com.example.domain.model.AppNotification
@@ -104,6 +105,51 @@ data class BfcUiState(
   val merchantAvailability: MerchantAvailabilityStateDto? = null,
   val isAvailabilityBusy: Boolean = false,
   val showMerchantAvailabilityScreen: Boolean = false,
+  // Phase 15: Dynamic location promotions, merchant deals & delivery pricing breakdown
+  val locationPromotions: List<com.example.domain.model.LocationPromotionDeal> = emptyList(),
+  val isLoadingPromotions: Boolean = false,
+  val promotionsError: String? = null,
+  val selectedDealDetail: com.example.domain.model.LocationPromotionDeal? = null,
+  val isLoadingDealDetail: Boolean = false,
+  val merchantDeals: List<com.example.domain.model.MerchantDeal> = emptyList(),
+  val isMerchantDealsBusy: Boolean = false,
+  val checkoutDistanceStatus: String? = null,
+  val checkoutRouteDistanceKm: java.math.BigDecimal? = null,
+  val checkoutFreeRadiusKm: java.math.BigDecimal? = null,
+  val checkoutChargeableKm: java.math.BigDecimal? = null,
+  val checkoutRatePerKmPkr: java.math.BigDecimal? = null,
+  val checkoutDeliveryRuleId: String? = null,
+  val checkoutDeliveryRuleVersion: Int? = null,
+  val checkoutDeliveryPricingMessage: String? = null,
+  // Phase 15 Extension: Enabled BFC receiving accounts & manual prepaid proof submission
+  val enabledPaymentAccounts: List<com.example.domain.model.PublicPaymentAccount> = emptyList(),
+  val selectedPaymentProvider: String? = null,
+  val paymentTxnRefDraft: String = "",
+  val paymentEvidencePathDraft: String = "",
+  val isSubmittingPaymentProof: Boolean = false,
+  val isUploadingPaymentEvidence: Boolean = false,
+  val paymentEvidenceLocalLabel: String? = null,
+  val paymentEvidenceUploadError: String? = null,
+  val paymentProofSubmittedForOrderIds: Set<String> = emptySet(),
+  val merchantSelectedTab: Int = 0,
+  // Private Customer Review & Merchant Improvement System
+  val reviewableMerchants: List<com.example.domain.model.ReviewableMerchant> = emptyList(),
+  val myCustomerReviews: List<com.example.domain.model.CustomerReviewItem> = emptyList(),
+  val isLoadingReviews: Boolean = false,
+  val isSubmittingReview: Boolean = false,
+  val reviewErrorMessage: String? = null,
+  val reviewSuccessMessage: String? = null,
+  val merchantInstructions: List<com.example.domain.model.MerchantImprovementInstruction> = emptyList(),
+  val isLoadingMerchantInstructions: Boolean = false,
+  val merchantInstructionsError: String? = null,
+  // Phase 17: Support WhatsApp contact & Merchant pricing modes/variants
+  val supportContact: com.example.domain.model.PublicSupportContact? = null,
+  val merchantPricingCatalog: List<com.example.domain.model.MerchantProductPricingItem> = emptyList(),
+  val isMerchantPricingBusy: Boolean = false,
+  // Phase 18: Product Gallery Config & Configurable Category Relationships
+  val galleryConfig: com.example.domain.model.ProductGalleryStyleConfig =
+    com.example.domain.model.ProductGalleryStyleConfig(),
+  val categoryRelationships: List<com.example.domain.model.CategoryRelationshipRule> = emptyList(),
 ) {
   val currentRoute: BfcRoute
     get() = backStack.lastOrNull() ?: BfcRoute.Home
@@ -139,8 +185,9 @@ data class BfcUiState(
           val product = productMap[item.productId]
           val isFullPizza = product?.categoryId == CategoryId.PIZZA &&
             item.size == ProductSizeOption.FULL &&
-            !item.isOfferBundle
-          val isEligibleDeal = (item.isOfferBundle || product?.categoryId == CategoryId.DEALS) &&
+            !item.isOfferBundle &&
+            !item.isMerchantDeal
+          val isEligibleDeal = (item.isOfferBundle || item.isMerchantDeal || product?.categoryId == CategoryId.DEALS) &&
             item.unitPricePkr < 1500
           if (isFullPizza || isEligibleDeal) item.unitPricePkr else null
         }.maxOrNull() ?: 0
@@ -186,6 +233,7 @@ class BfcViewModel(
         savedAddresses = addresses,
         selectedAddressId = addresses.firstOrNull()?.id,
         orders = repository.getSeedOrders(),
+        categoryRelationships = repository.getCategoryRelationships(),
         isSupabaseLive = false,
         backendStatusLabel = if (configured) {
           "Connecting to Supabase (cweyhahqcggeeujvxbwd)…"
@@ -200,6 +248,8 @@ class BfcViewModel(
   private var nextOrderNumber = 1025
   private var realtimeClient: SupabaseRealtimeClient? = null
   private var onAdminRealtimeSignal: (() -> Unit)? = null
+  private var experienceConfigJob: kotlinx.coroutines.Job? = null
+  private var catalogPricingJob: kotlinx.coroutines.Job? = null
 
   init {
     bootstrapSupabase()
@@ -235,6 +285,11 @@ class BfcViewModel(
           )
         }
         refreshServiceAvailability()
+        refreshPublicCatalogPricing()
+        refreshProductExperienceConfig()
+        refreshLocationPromotions()
+        refreshEnabledPaymentAccounts()
+        refreshPublicSupportContact()
       }.onFailure { err ->
         _uiState.update {
           it.copy(
@@ -389,8 +444,18 @@ class BfcViewModel(
     quantity: Int = 1,
     showToast: Boolean = true,
   ) {
+    if (product.hasActiveVariants) {
+      addProductToCart(
+        product = product,
+        variant = product.activeVariants.first(),
+        quantity = quantity,
+        showToast = showToast,
+      )
+      return
+    }
     val unitPrice = product.priceForSize(size)
     val key = "${product.id}_${size.name}"
+    val label = if (product.supportsHalfAndFull) product.labelForSize(size) else null
     _uiState.update { state ->
       val existing = state.cartItems.firstOrNull { it.key == key }
       val updated = if (existing != null) {
@@ -406,6 +471,8 @@ class BfcViewModel(
           size = size,
           unitPricePkr = unitPrice,
           quantity = quantity,
+          pricingMode = product.pricingMode,
+          variantLabel = label,
         )
       }
       state.copy(
@@ -413,6 +480,49 @@ class BfcViewModel(
         validatedDeliveryFeePkr = null,
         validatedDiscountPkr = null,
         snackbarMessage = if (showToast) "Added ${product.name} to cart" else state.snackbarMessage,
+      )
+    }
+    supabaseRepository?.resetCheckoutIdempotencyKey()
+    val syncedItem = _uiState.value.cartItems.firstOrNull { it.key == key }
+    if (syncedItem != null && _uiState.value.isLoggedIn && supabaseRepository?.isSupabaseConfigured == true) {
+      viewModelScope.launch { supabaseRepository.syncCartItemUpsert(syncedItem) }
+    }
+  }
+
+  fun addProductToCart(
+    product: Product,
+    variant: com.example.domain.model.ProductVariantOption,
+    quantity: Int = 1,
+    showToast: Boolean = true,
+  ) {
+    val key = "${product.id}_var_${variant.variantId}"
+    val unitPrice = variant.customerPriceIntPkr.coerceAtLeast(1)
+    _uiState.update { state ->
+      val existing = state.cartItems.firstOrNull { it.key == key }
+      val updated = if (existing != null) {
+        state.cartItems.map {
+          if (it.key == key) it.copy(quantity = it.quantity + quantity) else it
+        }
+      } else {
+        state.cartItems + CartItem(
+          key = key,
+          productId = product.id,
+          name = product.name,
+          visualKind = product.visualKind,
+          size = ProductSizeOption.STANDARD,
+          unitPricePkr = unitPrice,
+          quantity = quantity,
+          pricingMode = com.example.domain.model.PricingMode.VARIANT,
+          variantId = variant.variantId,
+          variantLabel = variant.displayName,
+          sizeMeasurement = variant.sizeMeasurement.takeIf { it.isNotBlank() },
+        )
+      }
+      state.copy(
+        cartItems = updated,
+        validatedDeliveryFeePkr = null,
+        validatedDiscountPkr = null,
+        snackbarMessage = if (showToast) "Added ${product.name} (${variant.displayName}) to cart" else state.snackbarMessage,
       )
     }
     supabaseRepository?.resetCheckoutIdempotencyKey()
@@ -715,6 +825,14 @@ class BfcViewModel(
         validatedDiscountPkr = null,
         checkoutAvailabilityError = null,
         checkoutNextAvailableAt = null,
+        reviewableMerchants = emptyList(),
+        myCustomerReviews = emptyList(),
+        reviewErrorMessage = null,
+        reviewSuccessMessage = null,
+        merchantInstructions = emptyList(),
+        merchantInstructionsError = null,
+        merchantPricingCatalog = emptyList(),
+        isMerchantPricingBusy = false,
         backStack = listOf(BfcRoute.Home),
         snackbarMessage = "Signed out successfully",
       )
@@ -723,6 +841,11 @@ class BfcViewModel(
 
   fun selectAddress(addressId: String) {
     _uiState.update { it.copy(selectedAddressId = addressId) }
+    val addr = _uiState.value.savedAddresses.firstOrNull { it.id == addressId }
+    if (addr != null) {
+      refreshLocationPromotions()
+      validateCurrentCheckout()
+    }
   }
 
   fun confirmGpsLocation() {
@@ -919,6 +1042,15 @@ class BfcViewModel(
       supa.fetchMerchantAvailabilityState().onSuccess { avail ->
         _uiState.update { it.copy(merchantAvailability = avail) }
       }
+      supa.merchantListMyDeals().onSuccess { deals ->
+        _uiState.update { it.copy(merchantDeals = deals) }
+      }
+      supa.merchantListMyImprovementInstructions().onSuccess { instructions ->
+        _uiState.update { it.copy(merchantInstructions = instructions, merchantInstructionsError = null) }
+      }
+      supa.merchantGetMyPricingCatalog().onSuccess { catalog ->
+        _uiState.update { it.copy(merchantPricingCatalog = catalog) }
+      }
       _uiState.update { it.copy(isRoleBusy = false) }
     }
   }
@@ -976,6 +1108,273 @@ class BfcViewModel(
         .onFailure { err ->
           _uiState.update { it.copy(isRoleBusy = false, snackbarMessage = err.message ?: "Update failed.") }
         }
+    }
+  }
+
+  // ---- Phase 15: Merchant Deals & Location Promotions Actions ----
+
+  fun submitMerchantBasePriceDecimal(
+    productId: String,
+    standardPkr: Double?,
+    halfPkr: Double?,
+    fullPkr: Double?,
+    outOfStock: Boolean?,
+  ) {
+    val supa = supabaseRepository ?: return
+    _uiState.update { it.copy(isRoleBusy = true) }
+    viewModelScope.launch {
+      supa.submitMerchantBasePriceDecimal(productId, standardPkr, halfPkr, fullPkr, outOfStock)
+        .onSuccess {
+          showMessage("Base price submitted for Super Admin review")
+          refreshMerchantDashboard()
+        }
+        .onFailure { err ->
+          _uiState.update { it.copy(isRoleBusy = false, snackbarMessage = err.message ?: "Update failed.") }
+        }
+    }
+  }
+
+  fun refreshMerchantPricingCatalog() {
+    val supa = supabaseRepository ?: return
+    if (!supa.isSupabaseConfigured) return
+    _uiState.update { it.copy(isMerchantPricingBusy = true) }
+    viewModelScope.launch {
+      supa.merchantGetMyPricingCatalog()
+        .onSuccess { catalog ->
+          _uiState.update { it.copy(merchantPricingCatalog = catalog, isMerchantPricingBusy = false) }
+        }
+        .onFailure { err ->
+          _uiState.update { it.copy(isMerchantPricingBusy = false, snackbarMessage = err.message ?: "Could not load pricing catalog.") }
+        }
+    }
+  }
+
+  fun submitMerchantProductPricing(
+    request: com.example.data.supabase.RpcMerchantSubmitProductPricingRequest,
+    onDone: (Boolean) -> Unit = {},
+  ) {
+    val supa = supabaseRepository ?: return
+    _uiState.update { it.copy(isMerchantPricingBusy = true) }
+    viewModelScope.launch {
+      supa.merchantSubmitProductPricing(request)
+        .onSuccess {
+          val msg = if (request.submitForApproval) {
+            "Product pricing submitted for Super Admin review"
+          } else {
+            "Draft product pricing saved"
+          }
+          _uiState.update { it.copy(isMerchantPricingBusy = false, snackbarMessage = msg) }
+          refreshMerchantDashboard()
+          onDone(true)
+        }
+        .onFailure { err ->
+          _uiState.update { it.copy(isMerchantPricingBusy = false, snackbarMessage = err.message ?: "Could not save product pricing.") }
+          onDone(false)
+        }
+    }
+  }
+
+  fun toggleMerchantVariantActive(variantId: String, isActive: Boolean) {
+    val supa = supabaseRepository ?: return
+    _uiState.update { it.copy(isMerchantPricingBusy = true) }
+    viewModelScope.launch {
+      supa.merchantToggleVariantActive(variantId, isActive)
+        .onSuccess {
+          _uiState.update {
+            it.copy(
+              isMerchantPricingBusy = false,
+              snackbarMessage = if (isActive) "Variant activated" else "Variant deactivated",
+            )
+          }
+          refreshMerchantPricingCatalog()
+        }
+        .onFailure { err ->
+          _uiState.update { it.copy(isMerchantPricingBusy = false, snackbarMessage = err.message ?: "Could not update variant status.") }
+        }
+    }
+  }
+
+  fun reorderMerchantVariants(productId: String, variantIds: List<String>) {
+    val supa = supabaseRepository ?: return
+    if (variantIds.isEmpty()) return
+    _uiState.update { it.copy(isMerchantPricingBusy = true) }
+    viewModelScope.launch {
+      supa.merchantReorderVariants(productId, variantIds)
+        .onSuccess {
+          _uiState.update { it.copy(isMerchantPricingBusy = false, snackbarMessage = "Variant order updated") }
+          refreshMerchantPricingCatalog()
+        }
+        .onFailure { err ->
+          _uiState.update { it.copy(isMerchantPricingBusy = false, snackbarMessage = err.message ?: "Could not reorder variants.") }
+        }
+    }
+  }
+
+  fun deleteDraftMerchantVariant(variantId: String, onDone: (Boolean) -> Unit = {}) {
+    val supa = supabaseRepository ?: return
+    _uiState.update { it.copy(isMerchantPricingBusy = true) }
+    viewModelScope.launch {
+      supa.merchantDeleteDraftVariant(variantId)
+        .onSuccess {
+          _uiState.update { it.copy(isMerchantPricingBusy = false, snackbarMessage = "Draft variant removed") }
+          refreshMerchantPricingCatalog()
+          onDone(true)
+        }
+        .onFailure { err ->
+          _uiState.update { it.copy(isMerchantPricingBusy = false, snackbarMessage = err.message ?: "Could not remove draft variant.") }
+          onDone(false)
+        }
+    }
+  }
+
+  fun refreshMerchantDeals() {
+    val supa = supabaseRepository ?: return
+    if (!supa.isSupabaseConfigured) return
+    _uiState.update { it.copy(isMerchantDealsBusy = true) }
+    viewModelScope.launch {
+      supa.merchantListMyDeals()
+        .onSuccess { list ->
+          _uiState.update { it.copy(merchantDeals = list, isMerchantDealsBusy = false) }
+        }
+        .onFailure { err ->
+          _uiState.update { it.copy(isMerchantDealsBusy = false, snackbarMessage = err.message ?: "Could not load deals.") }
+        }
+    }
+  }
+
+  fun upsertMerchantDeal(
+    request: com.example.data.supabase.RpcMerchantUpsertDealRequest,
+    onDone: (Boolean) -> Unit = {},
+  ) {
+    val supa = supabaseRepository ?: return
+    _uiState.update { it.copy(isMerchantDealsBusy = true) }
+    viewModelScope.launch {
+      supa.merchantUpsertDeal(request)
+        .onSuccess {
+          _uiState.update { it.copy(isMerchantDealsBusy = false, snackbarMessage = "Deal submitted for Super Admin review.") }
+          refreshMerchantDeals()
+          onDone(true)
+        }
+        .onFailure { err ->
+          _uiState.update { it.copy(isMerchantDealsBusy = false, snackbarMessage = err.message ?: "Could not save deal.") }
+          onDone(false)
+        }
+    }
+  }
+
+  fun toggleMerchantDealPause(dealId: String, paused: Boolean) {
+    val supa = supabaseRepository ?: return
+    _uiState.update { it.copy(isMerchantDealsBusy = true) }
+    viewModelScope.launch {
+      supa.merchantToggleDealPause(dealId, paused)
+        .onSuccess {
+          _uiState.update {
+            it.copy(
+              isMerchantDealsBusy = false,
+              snackbarMessage = if (paused) "Deal paused" else "Deal resumed",
+            )
+          }
+          refreshMerchantDeals()
+        }
+        .onFailure { err ->
+          _uiState.update { it.copy(isMerchantDealsBusy = false, snackbarMessage = err.message ?: "Could not update deal.") }
+        }
+    }
+  }
+
+  fun refreshLocationPromotions(areaIdOverride: String? = null) {
+    val supa = supabaseRepository ?: return
+    if (!supa.isSupabaseConfigured) return
+    val state = _uiState.value
+    val areaId = areaIdOverride ?: state.deliveryAreas.firstOrNull {
+      it.displayLabel.equals(state.selectedLocation, ignoreCase = true) ||
+        state.selectedLocation.contains(it.name, ignoreCase = true)
+    }?.id ?: state.deliveryAreas.firstOrNull()?.id ?: return
+
+    _uiState.update { it.copy(isLoadingPromotions = true, promotionsError = null) }
+    viewModelScope.launch {
+      supa.getLocationPromotions(areaId = areaId, limit = 20)
+        .onSuccess { deals ->
+          _uiState.update {
+            it.copy(
+              locationPromotions = deals,
+              isLoadingPromotions = false,
+              promotionsError = null,
+            )
+          }
+        }
+        .onFailure { err ->
+          _uiState.update {
+            it.copy(
+              isLoadingPromotions = false,
+              promotionsError = err.message ?: "Unable to load area deals.",
+            )
+          }
+        }
+    }
+  }
+
+  fun openDealDetail(dealId: String) {
+    val state = _uiState.value
+    val cached = state.locationPromotions.firstOrNull { it.dealId == dealId }
+    _uiState.update {
+      it.copy(
+        selectedDealDetail = cached,
+        isLoadingDealDetail = cached == null,
+      )
+    }
+    navigateTo(BfcRoute.DealDetail(dealId))
+    val supa = supabaseRepository ?: return
+    if (!supa.isSupabaseConfigured) {
+      _uiState.update { it.copy(isLoadingDealDetail = false) }
+      return
+    }
+    val areaId = state.deliveryAreas.firstOrNull {
+      it.displayLabel.equals(state.selectedLocation, ignoreCase = true) ||
+        state.selectedLocation.contains(it.name, ignoreCase = true)
+    }?.id
+    viewModelScope.launch {
+      supa.getPublicDealDetail(dealId = dealId, areaId = areaId)
+        .onSuccess { detail ->
+          _uiState.update {
+            it.copy(
+              selectedDealDetail = detail ?: it.selectedDealDetail,
+              isLoadingDealDetail = false,
+            )
+          }
+        }
+        .onFailure {
+          _uiState.update { it.copy(isLoadingDealDetail = false) }
+        }
+    }
+  }
+
+  fun addMerchantDealToCart(deal: com.example.domain.model.LocationPromotionDeal) {
+    val unitPriceInt = deal.customerDealPricePkr.setScale(0, java.math.RoundingMode.HALF_UP).toInt().coerceAtLeast(1)
+    val itemKey = "deal_${deal.dealId}"
+    val productId = deal.items.firstOrNull()?.productId ?: deal.dealId
+    _uiState.update { st ->
+      val existing = st.cartItems.firstOrNull { it.key == itemKey }
+      val updated = if (existing != null) {
+        st.cartItems.map { if (it.key == itemKey) it.copy(quantity = it.quantity + 1) else it }
+      } else {
+        st.cartItems + CartItem(
+          key = itemKey,
+          productId = productId,
+          name = deal.title,
+          visualKind = com.example.domain.model.ProductVisualKind.DEAL_COMBO,
+          size = ProductSizeOption.STANDARD,
+          unitPricePkr = unitPriceInt,
+          quantity = 1,
+          isOfferBundle = false,
+          dealId = deal.dealId,
+          isMerchantDeal = true,
+        )
+      }
+      st.copy(
+        cartItems = updated,
+        snackbarMessage = "${deal.title} added to cart",
+      )
     }
   }
 
@@ -1110,6 +1509,231 @@ class BfcViewModel(
     }
   }
 
+  fun refreshEnabledPaymentAccounts() {
+    val supa = supabaseRepository ?: return
+    if (!supa.isSupabaseConfigured) return
+    viewModelScope.launch {
+      supa.getEnabledPaymentAccounts().onSuccess { accounts ->
+        _uiState.update { st ->
+          val nextProvider = when {
+            st.selectedPaymentProvider != null && accounts.any { it.provider == st.selectedPaymentProvider } ->
+              st.selectedPaymentProvider
+            else -> accounts.firstOrNull()?.provider
+          }
+          st.copy(
+            enabledPaymentAccounts = accounts,
+            selectedPaymentProvider = nextProvider,
+          )
+        }
+      }
+    }
+  }
+
+  fun refreshPublicSupportContact() {
+    val supa = supabaseRepository ?: return
+    if (!supa.isSupabaseConfigured) return
+    viewModelScope.launch {
+      supa.getPublicSupportContact().onSuccess { contact ->
+        _uiState.update { it.copy(supportContact = contact) }
+      }
+    }
+  }
+
+  fun refreshProductExperienceConfig() {
+    val supa = supabaseRepository ?: return
+    if (!supa.isSupabaseConfigured) return
+    experienceConfigJob?.cancel()
+    experienceConfigJob = viewModelScope.launch {
+      supa.fetchProductExperienceConfig().onSuccess { cfg ->
+        val rules = cfg.categoryRelationships.mapNotNull { it.toDomainOrNull() }
+        _uiState.update { st ->
+          st.copy(
+            galleryConfig = cfg.galleryConfig.toDomain(),
+            categoryRelationships = rules,
+          )
+        }
+      }
+    }
+  }
+
+  fun refreshPublicCatalogPricing(areaIdOverride: String? = null) {
+    val supa = supabaseRepository ?: return
+    if (!supa.isSupabaseConfigured) return
+    val state = _uiState.value
+    val areaId = areaIdOverride ?: state.deliveryAreas.firstOrNull {
+      it.displayLabel.equals(state.selectedLocation, ignoreCase = true) ||
+        state.selectedLocation.contains(it.name, ignoreCase = true)
+    }?.id ?: state.deliveryAreas.firstOrNull()?.id
+    catalogPricingJob?.cancel()
+    catalogPricingJob = viewModelScope.launch {
+      supa.fetchPublicCatalogPricing(areaId).onSuccess { pricingList ->
+        val pricingMap = pricingList.associateBy { it.productId }
+        _uiState.update { st ->
+          st.copy(
+            products = st.products.map { product ->
+              val p = pricingMap[product.id] ?: return@map product
+              product.copy(
+                basePricePkr = p.standardPricePkr ?: product.basePricePkr,
+                halfPricePkr = p.halfPricePkr,
+                fullPricePkr = p.fullPricePkr,
+                pricingMode = com.example.domain.model.PricingMode.fromWire(p.pricingMode),
+                halfLabel = p.halfLabel.ifBlank { "Half" },
+                fullLabel = p.fullLabel.ifBlank { "Full" },
+                isHalfActive = p.isHalfActive,
+                isFullActive = p.isFullActive,
+                variants = p.variants.map { it.toDomain() },
+                primaryImageUrl = p.primaryImageUrl ?: product.primaryImageUrl,
+                galleryImages = if (p.galleryImages.isNotEmpty()) {
+                  p.galleryImages.map { it.toDomain(product.visualKind.drawableRes) }
+                } else {
+                  product.galleryImages
+                },
+                hasApprovedMerchantInArea = p.hasApprovedMerchantInArea,
+                merchantCohortKey = p.merchantCohortKey,
+              )
+            },
+          )
+        }
+      }
+    }
+  }
+
+  fun selectPaymentProvider(provider: String) {
+    _uiState.update { it.copy(selectedPaymentProvider = provider.uppercase()) }
+  }
+
+  fun updatePaymentTxnRef(value: String) {
+    _uiState.update { it.copy(paymentTxnRefDraft = value.take(80)) }
+  }
+
+  fun updatePaymentEvidencePath(value: String) {
+    _uiState.update { it.copy(paymentEvidencePathDraft = value.take(240), paymentEvidenceUploadError = null) }
+  }
+
+  fun uploadPaymentEvidence(
+    orderUuid: String,
+    bytes: ByteArray,
+    mimeType: String,
+    displayName: String,
+    onDone: (Boolean) -> Unit = {},
+  ) {
+    val supa = supabaseRepository ?: run {
+      _uiState.update {
+        it.copy(paymentEvidenceUploadError = "Live Supabase session required to upload a receipt image.")
+      }
+      onDone(false)
+      return
+    }
+    if (_uiState.value.isUploadingPaymentEvidence) return
+    _uiState.update {
+      it.copy(
+        isUploadingPaymentEvidence = true,
+        paymentEvidenceUploadError = null,
+      )
+    }
+    viewModelScope.launch {
+      supa.uploadPaymentEvidence(
+        orderId = orderUuid,
+        bytes = bytes,
+        mimeType = mimeType,
+      ).onSuccess { objectPath ->
+        _uiState.update {
+          it.copy(
+            isUploadingPaymentEvidence = false,
+            paymentEvidencePathDraft = objectPath,
+            paymentEvidenceLocalLabel = displayName.ifBlank { "Receipt image attached" },
+            paymentEvidenceUploadError = null,
+            snackbarMessage = "Payment receipt uploaded securely.",
+          )
+        }
+        onDone(true)
+      }.onFailure { err ->
+        _uiState.update {
+          it.copy(
+            isUploadingPaymentEvidence = false,
+            paymentEvidenceUploadError = err.message ?: "Could not upload receipt image.",
+          )
+        }
+        onDone(false)
+      }
+    }
+  }
+
+  fun clearPaymentEvidence() {
+    _uiState.update {
+      it.copy(
+        paymentEvidencePathDraft = "",
+        paymentEvidenceLocalLabel = null,
+        paymentEvidenceUploadError = null,
+      )
+    }
+  }
+
+  fun submitPaymentProof(
+    orderUuid: String,
+    provider: String? = _uiState.value.selectedPaymentProvider,
+    txnRef: String = _uiState.value.paymentTxnRefDraft,
+    evidencePath: String? = _uiState.value.paymentEvidencePathDraft,
+    onDone: (Boolean) -> Unit = {},
+  ) {
+    val current = _uiState.value
+    if (current.isSubmittingPaymentProof) return
+    if (current.isUploadingPaymentEvidence) {
+      showMessage("Please wait for the receipt upload to finish before submitting.")
+      onDone(false)
+      return
+    }
+    val supa = supabaseRepository ?: run {
+      showMessage("Live Supabase session required to submit payment proof.")
+      onDone(false)
+      return
+    }
+    val chosenProvider = provider?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
+    val cleanedRef = txnRef.trim()
+    if (chosenProvider == null) {
+      showMessage("Select a BFC payment method first.")
+      onDone(false)
+      return
+    }
+    if (cleanedRef.length < 4) {
+      showMessage("Enter a valid transaction / reference ID (at least 4 characters).")
+      onDone(false)
+      return
+    }
+    _uiState.update { it.copy(isSubmittingPaymentProof = true) }
+    viewModelScope.launch {
+      supa.submitCustomerPaymentProof(
+        orderId = orderUuid,
+        provider = chosenProvider,
+        transactionReference = cleanedRef,
+        evidencePath = evidencePath?.trim()?.ifBlank { null },
+      ).onSuccess {
+        _uiState.update {
+          it.copy(
+            isSubmittingPaymentProof = false,
+            paymentTxnRefDraft = "",
+            paymentEvidencePathDraft = "",
+            paymentEvidenceLocalLabel = null,
+            paymentEvidenceUploadError = null,
+            paymentProofSubmittedForOrderIds = it.paymentProofSubmittedForOrderIds + orderUuid,
+            snackbarMessage = "Payment proof submitted (Pending Verification). An admin must verify it before dispatch.",
+          )
+        }
+        refreshLiveOrdersQuiet()
+        onDone(true)
+      }.onFailure { err ->
+        _uiState.update {
+          it.copy(
+            isSubmittingPaymentProof = false,
+            // Preserve paymentEvidencePathDraft & label so retry doesn't force re-upload.
+            snackbarMessage = err.message ?: "Could not submit payment proof.",
+          )
+        }
+        onDone(false)
+      }
+    }
+  }
+
   fun validateCurrentCheckout(rewardOverride: String? = _uiState.value.appliedRewardCode) {
     val state = _uiState.value
     val supa = supabaseRepository ?: return
@@ -1133,6 +1757,14 @@ class BfcViewModel(
               validatedDiscountPkr = resp.discountPkr,
               checkoutAvailabilityError = null,
               checkoutNextAvailableAt = null,
+              checkoutDistanceStatus = resp.deliveryDistanceStatus,
+              checkoutRouteDistanceKm = resp.deliveryRouteDistanceKm?.let { d -> java.math.BigDecimal.valueOf(d).setScale(2, java.math.RoundingMode.HALF_UP) },
+              checkoutFreeRadiusKm = resp.deliveryFreeRadiusKm?.let { d -> java.math.BigDecimal.valueOf(d).setScale(2, java.math.RoundingMode.HALF_UP) },
+              checkoutChargeableKm = resp.deliveryChargeableKm?.let { d -> java.math.BigDecimal.valueOf(d).setScale(2, java.math.RoundingMode.HALF_UP) },
+              checkoutRatePerKmPkr = resp.deliveryRatePerKmPkr?.let { d -> java.math.BigDecimal.valueOf(d).setScale(2, java.math.RoundingMode.HALF_UP) },
+              checkoutDeliveryRuleId = resp.deliveryPricingRuleId,
+              checkoutDeliveryRuleVersion = resp.deliveryPricingRuleVersion,
+              checkoutDeliveryPricingMessage = resp.deliveryPricingMessage,
               snackbarMessage = if (!rewardOverride.isNullOrBlank() && resp.discountPkr > 0) {
                 "Reward applied: -Rs. ${resp.discountPkr}"
               } else {
@@ -1395,10 +2027,16 @@ class BfcViewModel(
         validatedDiscountPkr = null,
         checkoutAvailabilityError = null,
         checkoutNextAvailableAt = null,
+        checkoutDistanceStatus = null,
+        checkoutRouteDistanceKm = null,
+        checkoutChargeableKm = null,
         snackbarMessage = "Delivery area updated to $location",
       )
     }
     refreshServiceAvailability()
+    refreshPublicCatalogPricing()
+    refreshLocationPromotions()
+    validateCurrentCheckout()
   }
 
   fun refreshServiceAvailability(areaIdOverride: String? = null) {
@@ -1538,6 +2176,11 @@ class BfcViewModel(
     _uiState.update { it.copy(showNotificationsSheet = false) }
   }
 
+  fun selectMerchantTab(tabIndex: Int) {
+    val safeIndex = tabIndex.coerceIn(0, 4)
+    _uiState.update { it.copy(merchantSelectedTab = safeIndex) }
+  }
+
   fun handleNotificationDeepLink(link: NotificationDeepLink) {
     if (!link.notificationId.isNullOrBlank()) {
       markSingleNotificationRead(link.notificationId)
@@ -1545,22 +2188,203 @@ class BfcViewModel(
     val role = _uiState.value.customerAccount?.role
     when (role) {
       UserRole.CUSTOMER -> {
-        val code = link.orderCode
-        if (!code.isNullOrBlank()) {
-          refreshLiveOrdersQuiet()
-          navigateTo(BfcRoute.OrderTracking(code))
+        if (link.screen == "CUSTOMER_REVIEWS") {
+          openCustomerReviews()
         } else {
-          refreshLiveOrdersQuiet()
-          navigateTo(BfcRoute.Orders)
+          val code = link.orderCode
+          if (!code.isNullOrBlank()) {
+            refreshLiveOrdersQuiet()
+            navigateTo(BfcRoute.OrderTracking(code))
+          } else {
+            refreshLiveOrdersQuiet()
+            navigateTo(BfcRoute.Orders)
+          }
         }
       }
       UserRole.MERCHANT -> {
-        _uiState.update { it.copy(showMerchantAvailabilityScreen = false, showNotificationsSheet = false) }
-        refreshMerchantDashboard()
+        when (link.screen) {
+          "MERCHANT_FEEDBACK" -> {
+            _uiState.update {
+              it.copy(
+                showMerchantAvailabilityScreen = false,
+                showNotificationsSheet = false,
+                merchantSelectedTab = 4,
+              )
+            }
+            refreshMerchantInstructions()
+            refreshMerchantDashboard()
+          }
+          "MERCHANT_DASHBOARD" -> {
+            _uiState.update {
+              it.copy(
+                showMerchantAvailabilityScreen = false,
+                showNotificationsSheet = false,
+                merchantSelectedTab = 0,
+              )
+            }
+            refreshMerchantDashboard()
+          }
+          else -> {
+            _uiState.update { it.copy(showMerchantAvailabilityScreen = false, showNotificationsSheet = false) }
+            refreshMerchantDashboard()
+          }
+        }
       }
       UserRole.RIDER -> refreshRiderDashboard()
       UserRole.SUPER_ADMIN -> onAdminRealtimeSignal?.invoke()
       null -> Unit
+    }
+  }
+
+  // ---- Private Customer Review & Merchant Improvement Instructions ----
+
+  fun openCustomerReviews() {
+    navigateTo(BfcRoute.CustomerReviews)
+    _uiState.update { it.copy(reviewErrorMessage = null, reviewSuccessMessage = null) }
+    refreshCustomerReviews()
+  }
+
+  fun refreshCustomerReviews() {
+    val supa = supabaseRepository ?: return
+    if (!supa.isSupabaseConfigured || supa.sessionStore.currentSession() == null) return
+    _uiState.update { it.copy(isLoadingReviews = true, reviewErrorMessage = null) }
+    viewModelScope.launch {
+      supa.getReviewableMerchants().onSuccess { merchants ->
+        _uiState.update { it.copy(reviewableMerchants = merchants) }
+      }
+      val res = supa.listMyCustomerReviews()
+      res.onSuccess { reviews ->
+        _uiState.update { it.copy(myCustomerReviews = reviews, isLoadingReviews = false, reviewErrorMessage = null) }
+      }.onFailure { err ->
+        _uiState.update { it.copy(isLoadingReviews = false, reviewErrorMessage = err.message ?: "Unable to load your reviews.") }
+      }
+    }
+  }
+
+  fun submitCustomerReview(
+    merchantId: String,
+    category: com.example.domain.model.ReviewCategory,
+    description: String,
+    orderId: String? = null,
+    internalScore: Int? = null,
+    onDone: (Boolean) -> Unit = {},
+  ) {
+    val supa = supabaseRepository ?: run {
+      _uiState.update { it.copy(reviewErrorMessage = "Live Supabase session is required to submit private feedback.") }
+      onDone(false)
+      return
+    }
+    if (!supa.isSupabaseConfigured || supa.sessionStore.currentSession() == null) {
+      _uiState.update { it.copy(reviewErrorMessage = "Please sign in to submit private feedback.") }
+      onDone(false)
+      return
+    }
+    if (merchantId.isBlank()) {
+      _uiState.update { it.copy(reviewErrorMessage = "Please select a merchant.") }
+      onDone(false)
+      return
+    }
+    if (description.trim().length < 5) {
+      _uiState.update { it.copy(reviewErrorMessage = "Please enter at least 5 characters of feedback.") }
+      onDone(false)
+      return
+    }
+    _uiState.update { it.copy(isSubmittingReview = true, reviewErrorMessage = null, reviewSuccessMessage = null) }
+    viewModelScope.launch {
+      supa.submitCustomerReview(
+        merchantId = merchantId,
+        category = category.code,
+        description = description,
+        orderId = orderId,
+        internalScore = internalScore,
+      ).onSuccess {
+        _uiState.update {
+          it.copy(
+            isSubmittingReview = false,
+            reviewSuccessMessage = "Your private feedback has been submitted securely to BFC.",
+            snackbarMessage = "Private feedback submitted.",
+          )
+        }
+        refreshCustomerReviews()
+        onDone(true)
+      }.onFailure { err ->
+        _uiState.update {
+          it.copy(
+            isSubmittingReview = false,
+            reviewErrorMessage = err.message ?: "Could not submit feedback.",
+          )
+        }
+        onDone(false)
+      }
+    }
+  }
+
+  fun clearReviewFeedback() {
+    _uiState.update { it.copy(reviewErrorMessage = null, reviewSuccessMessage = null) }
+  }
+
+  fun refreshMerchantInstructions() {
+    val supa = supabaseRepository ?: return
+    if (!supa.isSupabaseConfigured || supa.sessionStore.currentSession() == null) return
+    _uiState.update { it.copy(isLoadingMerchantInstructions = true, merchantInstructionsError = null) }
+    viewModelScope.launch {
+      supa.merchantListMyImprovementInstructions()
+        .onSuccess { list ->
+          _uiState.update {
+            it.copy(
+              merchantInstructions = list,
+              isLoadingMerchantInstructions = false,
+              merchantInstructionsError = null,
+            )
+          }
+        }
+        .onFailure { err ->
+          _uiState.update {
+            it.copy(
+              isLoadingMerchantInstructions = false,
+              merchantInstructionsError = err.message ?: "Unable to load improvement instructions.",
+            )
+          }
+        }
+    }
+  }
+
+  fun respondToMerchantInstruction(
+    instructionId: String,
+    status: com.example.domain.model.InstructionStatus,
+    correctiveAction: String,
+    onDone: (Boolean) -> Unit = {},
+  ) {
+    val supa = supabaseRepository ?: return
+    if (correctiveAction.trim().length < 5) {
+      showMessage("Please explain the corrective action taken (at least 5 characters).")
+      onDone(false)
+      return
+    }
+    _uiState.update { it.copy(isLoadingMerchantInstructions = true) }
+    viewModelScope.launch {
+      supa.merchantRespondToInstruction(
+        instructionId = instructionId,
+        status = status.code,
+        correctiveAction = correctiveAction,
+      ).onSuccess {
+        _uiState.update {
+          it.copy(
+            isLoadingMerchantInstructions = false,
+            snackbarMessage = "Response submitted (${status.label}).",
+          )
+        }
+        refreshMerchantInstructions()
+        onDone(true)
+      }.onFailure { err ->
+        _uiState.update {
+          it.copy(
+            isLoadingMerchantInstructions = false,
+            snackbarMessage = err.message ?: "Could not submit response.",
+          )
+        }
+        onDone(false)
+      }
     }
   }
 

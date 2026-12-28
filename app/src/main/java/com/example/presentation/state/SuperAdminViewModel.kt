@@ -90,6 +90,9 @@ data class SuperAdminUiState(
   val awaitingApprovalCount: Int = 0,
   val selectedMerchantAvailability: MerchantAvailabilityStateDto? = null,
   val isLoadingMerchantAvailability: Boolean = false,
+  // Phase 18: Product Gallery & Category Relationships
+  val categoryRelationships: List<com.example.data.supabase.CategoryRelationshipDto> = emptyList(),
+  val isUploadingGalleryPhoto: Boolean = false,
 )
 
 class SuperAdminViewModel(
@@ -127,6 +130,7 @@ class SuperAdminViewModel(
         if (_uiState.value.deliveryAreas.isEmpty()) refreshDeliveryAreas()
         if (_uiState.value.categories.isEmpty()) refreshCategories()
         if (_uiState.value.products.isEmpty()) refreshProducts()
+        if (_uiState.value.categoryRelationships.isEmpty()) refreshCategoryRelationships()
       }
       AdminSection.PRICE_APPROVALS -> if (_uiState.value.supplyPrices.isEmpty()) refreshSupplyPrices()
       AdminSection.AUDIT_LOGS -> if (_uiState.value.auditLogs.isEmpty()) refreshAuditLogs()
@@ -146,6 +150,7 @@ class SuperAdminViewModel(
         refreshDeliveryAreas()
         refreshCategories()
         refreshProducts()
+        refreshCategoryRelationships()
       }
       AdminSection.PRICE_APPROVALS -> refreshSupplyPrices()
       AdminSection.AUDIT_LOGS -> refreshAuditLogs()
@@ -611,6 +616,140 @@ class SuperAdminViewModel(
     }
   }
 
+  fun saveProductWithGallery(
+    request: RpcAdminUpsertProductRequest,
+    galleryImages: List<com.example.data.supabase.GalleryImageWriteEntryDto>,
+    onDone: (Boolean) -> Unit,
+  ) {
+    _uiState.update { it.copy(isMutating = true) }
+    viewModelScope.launch {
+      repository.upsertProduct(request)
+        .onSuccess { savedProductId ->
+          val targetProductId = savedProductId.ifBlank { request.id }
+          repository.saveProductGallery(
+            productId = targetProductId,
+            images = galleryImages,
+            reason = request.reason,
+          ).onSuccess {
+            _uiState.update {
+              it.copy(
+                isMutating = false,
+                actionMessage = "Product and gallery updated (${galleryImages.size} images).",
+              )
+            }
+            refreshCategories()
+            refreshProducts()
+            onDone(true)
+          }.onFailure { err ->
+            _uiState.update {
+              it.copy(
+                isMutating = false,
+                actionMessage = "Product saved, but gallery update failed: ${err.message}",
+              )
+            }
+            refreshProducts()
+            onDone(false)
+          }
+        }
+        .onFailure { err ->
+          _uiState.update { it.copy(isMutating = false, actionMessage = err.message ?: "Product save failed.") }
+          onDone(false)
+        }
+    }
+  }
+
+  fun uploadProductGalleryPhoto(
+    productIdOrSlug: String,
+    bytes: ByteArray,
+    mimeType: String,
+    onResult: (Result<Pair<String, String>>) -> Unit,
+  ) {
+    _uiState.update { it.copy(isUploadingGalleryPhoto = true) }
+    viewModelScope.launch {
+      val result = repository.uploadProductGalleryPhoto(productIdOrSlug, bytes, mimeType)
+      _uiState.update { st ->
+        st.copy(
+          isUploadingGalleryPhoto = false,
+          actionMessage = result.exceptionOrNull()?.message ?: st.actionMessage,
+        )
+      }
+      onResult(result)
+    }
+  }
+
+  fun refreshCategoryRelationships() {
+    viewModelScope.launch {
+      repository.listCategoryRelationships()
+        .onSuccess { rows -> _uiState.update { it.copy(categoryRelationships = rows) } }
+        .onFailure { err ->
+          _uiState.update { it.copy(errorMessage = err.message ?: "Unable to load related categories.") }
+        }
+    }
+  }
+
+  fun upsertCategoryRelationship(
+    request: com.example.data.supabase.RpcAdminUpsertCategoryRelationshipRequest,
+    onDone: (Boolean) -> Unit,
+  ) {
+    _uiState.update { it.copy(isMutating = true) }
+    viewModelScope.launch {
+      repository.upsertCategoryRelationship(request)
+        .onSuccess {
+          _uiState.update { it.copy(isMutating = false, actionMessage = "Related category configuration saved.") }
+          refreshCategoryRelationships()
+          onDone(true)
+        }
+        .onFailure { err ->
+          _uiState.update { it.copy(isMutating = false, actionMessage = err.message ?: "Failed to save relationship.") }
+          onDone(false)
+        }
+    }
+  }
+
+  fun deleteCategoryRelationship(id: String, reason: String, onDone: (Boolean) -> Unit) {
+    _uiState.update { it.copy(isMutating = true) }
+    viewModelScope.launch {
+      repository.deleteCategoryRelationship(id, reason)
+        .onSuccess {
+          _uiState.update { it.copy(isMutating = false, actionMessage = "Related category removed.") }
+          refreshCategoryRelationships()
+          onDone(true)
+        }
+        .onFailure { err ->
+          _uiState.update { it.copy(isMutating = false, actionMessage = err.message ?: "Failed to remove relationship.") }
+          onDone(false)
+        }
+    }
+  }
+
+  fun moveCategoryRelationship(
+    sourceCategoryId: String,
+    relationshipId: String,
+    moveUp: Boolean,
+  ) {
+    val group = _uiState.value.categoryRelationships
+      .filter { it.sourceCategoryId == sourceCategoryId }
+      .sortedBy { it.displayOrder }
+    val idx = group.indexOfFirst { it.id == relationshipId }
+    val targetIdx = if (moveUp) idx - 1 else idx + 1
+    if (idx < 0 || targetIdx !in group.indices) return
+    val reordered = group.toMutableList()
+    val item = reordered.removeAt(idx)
+    reordered.add(targetIdx, item)
+    _uiState.update { it.copy(isMutating = true) }
+    viewModelScope.launch {
+      repository.reorderCategoryRelationships(
+        sourceCategoryId = sourceCategoryId,
+        orderedIds = reordered.map { it.id },
+      ).onSuccess {
+        _uiState.update { it.copy(isMutating = false, actionMessage = "Related categories reordered.") }
+        refreshCategoryRelationships()
+      }.onFailure { err ->
+        _uiState.update { it.copy(isMutating = false, actionMessage = err.message ?: "Reorder failed.") }
+      }
+    }
+  }
+
   fun setAreaRetailOverride(request: RpcAdminSetAreaOverrideRequest, onDone: (Boolean) -> Unit) {
     _uiState.update { it.copy(isMutating = true) }
     viewModelScope.launch {
@@ -663,16 +802,18 @@ class SuperAdminViewModel(
     productId: String,
     approve: Boolean,
     reason: String,
+    variantId: String? = null,
     onDone: (Boolean) -> Unit,
   ) {
     _uiState.update { it.copy(isMutating = true) }
     viewModelScope.launch {
-      repository.reviewSupplyPrice(merchantId, productId, approve, reason)
+      repository.reviewSupplyPrice(merchantId, productId, approve, reason, variantId)
         .onSuccess {
+          val scopeLabel = if (variantId != null) "Variant price" else "Product pricing"
           _uiState.update {
             it.copy(
               isMutating = false,
-              actionMessage = if (approve) "Supply price approved and recorded in history." else "Supply price rejected and merchant notified.",
+              actionMessage = if (approve) "$scopeLabel approved and recorded in history." else "$scopeLabel rejected and merchant notified.",
             )
           }
           refreshSupplyPrices()

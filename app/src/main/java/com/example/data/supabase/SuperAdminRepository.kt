@@ -213,16 +213,30 @@ class SuperAdminRepository(
     productId: String,
     approve: Boolean,
     reason: String,
+    variantId: String? = null,
   ): Result<Unit> = runAdminSafe {
     ensureAuthorizedSuperAdmin()
-    baseRepository.api.adminReviewSupplyPrice(
-      RpcAdminReviewSupplyPriceRequest(
-        merchantId = merchantId,
-        productId = productId,
-        approve = approve,
-        reason = reason.trim(),
+    if (variantId != null) {
+      baseRepository.api.adminReviewProductPricing(
+        RpcAdminReviewProductPricingRequest(
+          merchantId = merchantId,
+          productId = productId,
+          approve = approve,
+          reason = reason.trim(),
+          variantId = variantId,
+        )
       )
-    )
+    } else {
+      baseRepository.api.adminReviewProductPricing(
+        RpcAdminReviewProductPricingRequest(
+          merchantId = merchantId,
+          productId = productId,
+          approve = approve,
+          reason = reason.trim(),
+          variantId = null,
+        )
+      )
+    }
   }
 
   suspend fun fetchPriceHistory(
@@ -237,6 +251,79 @@ class SuperAdminRepository(
         merchantId = merchantId,
         limit = limit,
       )
+    )
+  }
+
+  // ---- Phase 18: Product Gallery & Category Relationships ----
+
+  suspend fun listProductGallery(productId: String): Result<List<ProductGalleryImageDto>> = runAdminSafe {
+    ensureAuthorizedSuperAdmin()
+    baseRepository.api.adminListProductGallery(RpcProductIdRequest(productId))
+  }
+
+  suspend fun saveProductGallery(
+    productId: String,
+    images: List<GalleryImageWriteEntryDto>,
+    reason: String = "Admin product gallery update",
+  ): Result<List<ProductGalleryImageDto>> = runAdminSafe {
+    ensureAuthorizedSuperAdmin()
+    baseRepository.api.adminSaveProductGallery(
+      RpcAdminSaveProductGalleryRequest(
+        productId = productId,
+        images = images,
+        reason = reason.trim().ifBlank { "Admin product gallery update" },
+      ),
+    )
+  }
+
+  suspend fun uploadProductGalleryPhoto(
+    productIdOrSlug: String,
+    bytes: ByteArray,
+    mimeType: String,
+  ): Result<Pair<String, String>> {
+    val authErr = runCatching { ensureAuthorizedSuperAdmin() }.exceptionOrNull()
+    if (authErr != null) return Result.failure(authErr)
+    return baseRepository.uploadPublicProductImage(
+      folderSegment = "products/${productIdOrSlug.ifBlank { "draft" }}",
+      bytes = bytes,
+      mimeType = mimeType,
+    )
+  }
+
+  suspend fun listCategoryRelationships(): Result<List<CategoryRelationshipDto>> = runAdminSafe {
+    ensureAuthorizedSuperAdmin()
+    baseRepository.api.adminListCategoryRelationships()
+  }
+
+  suspend fun upsertCategoryRelationship(
+    request: RpcAdminUpsertCategoryRelationshipRequest,
+  ): Result<CategoryRelationshipDto> = runAdminSafe {
+    ensureAuthorizedSuperAdmin()
+    baseRepository.api.adminUpsertCategoryRelationship(request)
+  }
+
+  suspend fun deleteCategoryRelationship(
+    id: String,
+    reason: String = "Removed category relationship",
+  ): Result<Unit> = runAdminSafe {
+    ensureAuthorizedSuperAdmin()
+    baseRepository.api.adminDeleteCategoryRelationship(
+      RpcAdminDeleteCategoryRelationshipRequest(id = id, reason = reason.trim()),
+    )
+  }
+
+  suspend fun reorderCategoryRelationships(
+    sourceCategoryId: String,
+    orderedIds: List<String>,
+    reason: String = "Reordered related categories",
+  ): Result<Unit> = runAdminSafe {
+    ensureAuthorizedSuperAdmin()
+    baseRepository.api.adminReorderCategoryRelationships(
+      RpcAdminReorderCategoryRelationshipsRequest(
+        sourceCategoryId = sourceCategoryId,
+        orderedIds = orderedIds,
+        reason = reason.trim(),
+      ),
     )
   }
 
@@ -521,6 +608,238 @@ class SuperAdminRepository(
     baseRepository.api.adminUpsertAppSetting(request)
   }
 
+  suspend fun getSupportContact(): Result<com.example.domain.model.PublicSupportContact> = runAdminSafe {
+    ensureAuthorizedSuperAdmin()
+    baseRepository.api.getPublicSupportContact().toDomain()
+  }
+
+  suspend fun upsertSupportContact(
+    whatsappNumber: String,
+    displayLabel: String,
+    isEnabled: Boolean,
+    reason: String,
+  ): Result<com.example.domain.model.PublicSupportContact> = runAdminSafe {
+    ensureAuthorizedSuperAdmin()
+    baseRepository.api.adminUpsertSupportContact(
+      RpcAdminUpsertSupportContactRequest(
+        whatsappNumber = whatsappNumber.trim(),
+        displayLabel = displayLabel.trim().ifBlank { "BFC Payment Support" },
+        isEnabled = isEnabled,
+        reason = reason.trim(),
+      )
+    ).toDomain()
+  }
+
+  // ---- Phase 15: Dynamic Platform Markup, Deal Approvals, Delivery Pricing & Financial Breakdown ----
+
+  suspend fun getPlatformPricingSettings(): Result<com.example.domain.model.PlatformPricingSettings> = runAdminSafe {
+    ensureAuthorizedSuperAdmin()
+    baseRepository.api.adminGetPlatformPricingSettings().toDomain()
+  }
+
+  suspend fun updatePlatformMarkup(
+    markupPercent: Double,
+    reason: String,
+    effectiveFromIso: String? = null,
+  ): Result<Unit> = runAdminSafe {
+    ensureAuthorizedSuperAdmin()
+    baseRepository.api.adminUpdatePlatformMarkup(
+      RpcAdminUpdatePlatformMarkupRequest(
+        markupPercent = markupPercent,
+        reason = reason.trim(),
+        effectiveFromIso = effectiveFromIso,
+      ),
+    )
+  }
+
+  suspend fun listAdminDeals(
+    status: String = "PENDING",
+    limit: Int = 60,
+    offset: Int = 0,
+  ): Result<List<com.example.domain.model.MerchantDeal>> = runAdminSafe {
+    ensureAuthorizedSuperAdmin()
+    baseRepository.api.adminListDeals(
+      RpcAdminListDealsRequest(status = status, limit = limit, offset = offset),
+    ).map { it.toDomain() }
+  }
+
+  suspend fun reviewDeal(
+    dealId: String,
+    approve: Boolean,
+    reason: String = "",
+  ): Result<Unit> = runAdminSafe {
+    ensureAuthorizedSuperAdmin()
+    baseRepository.api.adminReviewDeal(
+      RpcAdminReviewDealRequest(dealId = dealId, approve = approve, reason = reason.trim()),
+    )
+  }
+
+  suspend fun setDealPromotion(
+    dealId: String,
+    isFeatured: Boolean? = null,
+    promoPriority: Int? = null,
+    isSuspended: Boolean? = null,
+    reason: String = "",
+  ): Result<Unit> = runAdminSafe {
+    ensureAuthorizedSuperAdmin()
+    baseRepository.api.adminSetDealPromotion(
+      RpcAdminSetDealPromotionRequest(
+        dealId = dealId,
+        isFeatured = isFeatured,
+        promoPriority = promoPriority,
+        isSuspended = isSuspended,
+        reason = reason.trim(),
+      ),
+    )
+  }
+
+  suspend fun listDeliveryPricingRules(): Result<List<com.example.domain.model.DeliveryPricingRule>> = runAdminSafe {
+    ensureAuthorizedSuperAdmin()
+    baseRepository.api.adminListDeliveryPricingRules().map { it.toDomain() }
+  }
+
+  suspend fun upsertDeliveryPricingRule(
+    request: RpcAdminUpsertDeliveryPricingRuleRequest,
+  ): Result<Unit> = runAdminSafe {
+    ensureAuthorizedSuperAdmin()
+    baseRepository.api.adminUpsertDeliveryPricingRule(request)
+  }
+
+  suspend fun getDeliveryPricingHistory(limit: Int = 30): Result<List<com.example.domain.model.DeliveryPricingHistoryEntry>> = runAdminSafe {
+    ensureAuthorizedSuperAdmin()
+    baseRepository.api.adminGetDeliveryPricingHistory(mapOf("p_limit" to limit)).map { it.toDomain() }
+  }
+
+  suspend fun getFinancialBreakdown(
+    startIso: String,
+    endIso: String,
+  ): Result<com.example.domain.model.FinancialBreakdown> = runAdminSafe {
+    ensureAuthorizedSuperAdmin()
+    baseRepository.api.adminGetFinancialBreakdown(RpcAdminMetricsRequest(startIso, endIso)).toDomain()
+  }
+
+  // ---- Phase 15 Extension: Payment Receiving Accounts & Merchant-Specific Charges ----
+
+  suspend fun listPaymentAccounts(): Result<List<com.example.domain.model.AdminPaymentAccount>> = runAdminSafe {
+    ensureAuthorizedSuperAdmin()
+    baseRepository.api.adminListPaymentAccounts().map { it.toDomain() }
+  }
+
+  suspend fun upsertPaymentAccount(request: RpcAdminUpsertPaymentAccountRequest): Result<Unit> = runAdminSafe {
+    ensureAuthorizedSuperAdmin()
+    baseRepository.api.adminUpsertPaymentAccount(request)
+  }
+
+  suspend fun getPaymentAccountHistory(limit: Int = 30): Result<List<com.example.domain.model.PaymentAccountHistoryEntry>> = runAdminSafe {
+    ensureAuthorizedSuperAdmin()
+    baseRepository.api.adminGetPaymentAccountHistory(mapOf("p_limit" to limit)).map { it.toDomain() }
+  }
+
+  suspend fun listPrepaidSubmissions(status: String = "PENDING_VERIFICATION", limit: Int = 50): Result<List<com.example.domain.model.PrepaidPaymentSubmission>> = runAdminSafe {
+    ensureAuthorizedSuperAdmin()
+    baseRepository.api.adminListPendingPrepaidSubmissions(
+      RpcAdminListPrepaidSubmissionsRequest(status = status, limit = limit),
+    ).map { it.toDomain() }
+  }
+
+  suspend fun rejectPrepaidPayment(orderId: String, reason: String): Result<Unit> = runAdminSafe {
+    ensureAuthorizedSuperAdmin()
+    baseRepository.api.adminRejectPrepaidPayment(RpcAdminRejectPrepaidPaymentRequest(orderId, reason.trim()))
+  }
+
+  suspend fun listMerchantPlatformCharges(): Result<List<com.example.domain.model.MerchantPlatformChargeRow>> = runAdminSafe {
+    ensureAuthorizedSuperAdmin()
+    baseRepository.api.adminListMerchantPlatformCharges().map { it.toDomain() }
+  }
+
+  suspend fun upsertMerchantPlatformCharge(
+    merchantId: String,
+    chargePercent: Double,
+    reason: String,
+    effectiveFromIso: String? = null,
+  ): Result<Unit> = runAdminSafe {
+    ensureAuthorizedSuperAdmin()
+    baseRepository.api.adminUpsertMerchantPlatformCharge(
+      RpcAdminUpsertMerchantChargeRequest(
+        merchantId = merchantId,
+        chargePercent = chargePercent,
+        reason = reason.trim(),
+        effectiveFromIso = effectiveFromIso,
+      ),
+    )
+  }
+
+  suspend fun getMerchantPlatformChargeHistory(
+    merchantId: String,
+    limit: Int = 30,
+  ): Result<List<com.example.domain.model.MerchantPlatformChargeHistoryEntry>> = runAdminSafe {
+    ensureAuthorizedSuperAdmin()
+    baseRepository.api.adminGetMerchantPlatformChargeHistory(
+      RpcAdminMerchantChargeHistoryRequest(merchantId = merchantId, limit = limit),
+    ).map { it.toDomain() }
+  }
+
+  // ---- Private Customer Review & Merchant Improvement Management ----
+
+  suspend fun listCustomerReviews(
+    merchantId: String? = null,
+    category: String? = null,
+    status: String? = null,
+    startIso: String? = null,
+    endIso: String? = null,
+    limit: Int = 60,
+    offset: Int = 0,
+  ): Result<List<com.example.domain.model.AdminCustomerReviewRow>> = runAdminSafe {
+    ensureAuthorizedSuperAdmin()
+    baseRepository.api.adminListCustomerReviews(
+      RpcAdminListReviewsRequest(
+        merchantId = merchantId?.takeIf { it.isNotBlank() && it != "ALL" },
+        category = category?.takeIf { it.isNotBlank() && it != "ALL" },
+        status = status?.takeIf { it.isNotBlank() && it != "ALL" },
+        startIso = startIso,
+        endIso = endIso,
+        limit = limit,
+        offset = offset,
+      ),
+    ).map { it.toDomain() }
+  }
+
+  suspend fun getCustomerReviewDetail(reviewId: String): Result<com.example.domain.model.AdminCustomerReviewDetail> = runAdminSafe {
+    ensureAuthorizedSuperAdmin()
+    baseRepository.api.adminGetCustomerReviewDetail(RpcReviewIdRequest(reviewId)).toDomain()
+  }
+
+  suspend fun updateCustomerReviewStatus(reviewId: String, newStatus: String, reason: String): Result<Unit> = runAdminSafe {
+    ensureAuthorizedSuperAdmin()
+    baseRepository.api.adminUpdateCustomerReviewStatus(
+      RpcAdminUpdateReviewStatusRequest(reviewId, newStatus.uppercase(), reason.trim()),
+    )
+  }
+
+  suspend fun addCustomerReviewNote(reviewId: String, noteText: String): Result<Unit> = runAdminSafe {
+    ensureAuthorizedSuperAdmin()
+    baseRepository.api.adminAddCustomerReviewNote(
+      RpcAdminAddReviewNoteRequest(reviewId, noteText.trim()),
+    )
+  }
+
+  suspend fun issueMerchantInstruction(
+    reviewId: String,
+    title: String,
+    body: String,
+    sharedFeedbackExcerpt: String = "",
+  ): Result<Unit> = runAdminSafe {
+    ensureAuthorizedSuperAdmin()
+    baseRepository.api.adminIssueMerchantInstruction(
+      RpcAdminIssueMerchantInstructionRequest(
+        reviewId = reviewId,
+        title = title.trim(),
+        body = body.trim(),
+        sharedFeedbackExcerpt = sharedFeedbackExcerpt.trim(),
+      ),
+    )
+  }
+
   private fun ensureAuthorizedSuperAdmin() {
     if (!baseRepository.isSupabaseConfigured) {
       error("SUPABASE_ANON_KEY is not configured in AI Studio Secrets.")
@@ -619,10 +938,48 @@ class SuperAdminRepository(
           "Invalid schedule hours provided."
         errBody.contains("OVERLAPPING_SCHEDULE_INTERVALS", ignoreCase = true) ->
           "Schedule intervals cannot overlap."
+        errBody.contains("INVALID_MARKUP_PERCENT", ignoreCase = true) ->
+          "Platform markup percentage must be between 0% and 200%."
+        errBody.contains("INVALID_PRICING_VALUES", ignoreCase = true) ->
+          "Free radius and extra per-km rate must be non-negative."
+        errBody.contains("INVALID_SCOPE_TYPE", ignoreCase = true) ->
+          "Select a valid rule scope (Global, Area, Merchant, or Promo Override)."
+        errBody.contains("REASON_REQUIRED", ignoreCase = true) ->
+          "Please provide a short reason (at least 3 characters)."
+        errBody.contains("ACCOUNT_TITLE_REQUIRED", ignoreCase = true) ->
+          "Account holder name is required when enabling a payment method."
+        errBody.contains("ACCOUNT_NUMBER_REQUIRED", ignoreCase = true) ->
+          "Receiving mobile/account number is required when enabling a payment method."
+        errBody.contains("OVERLAPPING_EFFECTIVE_PERIOD", ignoreCase = true) ->
+          "Effective date range overlaps an existing active rate for this merchant."
+        errBody.contains("REVIEW_NOT_FOUND", ignoreCase = true) ->
+          "Customer review record not found."
+        errBody.contains("INVALID_REVIEW_STATUS", ignoreCase = true) ->
+          "Select a valid review status."
+        errBody.contains("NOTE_TEXT_REQUIRED", ignoreCase = true) ->
+          "Internal note cannot be empty."
+        errBody.contains("INSTRUCTION_TITLE_REQUIRED", ignoreCase = true) ->
+          "Enter an instruction title (at least 3 characters)."
+        errBody.contains("INSTRUCTION_BODY_REQUIRED", ignoreCase = true) ->
+          "Enter improvement instruction details (at least 5 characters)."
+        errBody.contains("INVALID_WHATSAPP_NUMBER", ignoreCase = true) ->
+          "Enter a valid WhatsApp phone number with country code (at least 10 digits)."
+        errBody.contains("ACTIVE_VARIANT_REQUIRED", ignoreCase = true) ->
+          "Merchant must have at least one active variant before approval."
+        errBody.contains("HALF_FULL_ACTIVE_PRICE_REQUIRED", ignoreCase = true) ->
+          "Enabled Half/Full options require valid prices before approval."
+        errBody.contains("TRANSACTION_REF_ALREADY_USED", ignoreCase = true) ->
+          "Transaction reference ID was already used on another order."
+        errBody.contains("SELF_CATEGORY_RELATIONSHIP_NOT_ALLOWED", ignoreCase = true) ->
+          "Source category and related category must be different."
+        errBody.contains("INVALID_MAX_PRODUCTS_RANGE", ignoreCase = true) ->
+          "Number of displayed products must be between 2 and 3."
+        errBody.contains("MAX_GALLERY_IMAGES_EXCEEDED", ignoreCase = true) ->
+          "Product gallery exceeds the configured maximum image limit."
         edgeFunctionHint != null && he.code() == 404 ->
           "Edge Function '$edgeFunctionHint' is not deployed yet. Run: supabase functions deploy $edgeFunctionHint"
         errBody.contains("Could not find the function", ignoreCase = true) ->
-          "Required SQL migration has not been applied to Supabase yet (apply 007–013 in SQL Editor)."
+          "Required SQL migration has not been applied to Supabase yet (apply 007–018 in SQL Editor)."
         he.code() == 401 -> "Session expired. Please sign in again."
         he.code() == 403 -> "Forbidden: SUPER_ADMIN authorization required."
         else -> errBody.take(200).ifBlank { "Request failed (HTTP ${he.code()})." }

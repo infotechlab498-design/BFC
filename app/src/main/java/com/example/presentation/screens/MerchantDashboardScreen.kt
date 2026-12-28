@@ -3,6 +3,7 @@ package com.example.presentation.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -26,12 +28,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Storefront
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -63,15 +68,21 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.data.supabase.RpcMerchantSubmitProductPricingRequest
 import com.example.domain.model.CustomerOrder
 import com.example.domain.model.MerchantProductPrice
+import com.example.domain.model.MerchantProductPricingItem
 import com.example.domain.model.OrderStatus
 import com.example.domain.model.PktAvailabilityHelper
+import com.example.domain.model.PricingCalculator
+import com.example.domain.model.PricingMode
 import com.example.domain.model.formatPkr
 import com.example.presentation.state.BfcUiState
 import com.example.ui.theme.BfcBackground
 import com.example.ui.theme.BfcBorder
 import com.example.ui.theme.BfcCharcoal
+import com.example.ui.theme.BfcInfoBlue
+import com.example.ui.theme.BfcInfoBlueSoft
 import com.example.ui.theme.BfcMutedText
 import com.example.ui.theme.BfcOrange
 import com.example.ui.theme.BfcOrangeSoft
@@ -92,15 +103,27 @@ fun MerchantDashboardScreen(
   onLogout: () -> Unit,
   onOpenNotifications: () -> Unit = {},
   onOpenAvailability: () -> Unit = {},
+  onUpsertDeal: (com.example.data.supabase.RpcMerchantUpsertDealRequest, (Boolean) -> Unit) -> Unit = { _, _ -> },
+  onToggleDealPause: (String, Boolean) -> Unit = { _, _ -> },
+  onRefreshDeals: () -> Unit = {},
+  onRefreshInstructions: () -> Unit = {},
+  onRespondToInstruction: (String, com.example.domain.model.InstructionStatus, String, (Boolean) -> Unit) -> Unit = { _, _, _, _ -> },
+  onSelectTab: ((Int) -> Unit)? = null,
+  onSubmitProductPricing: (RpcMerchantSubmitProductPricingRequest, (Boolean) -> Unit) -> Unit = { _, _ -> },
+  onToggleVariantActive: (variantId: String, isActive: Boolean) -> Unit = { _, _ -> },
+  onReorderVariants: (productId: String, variantIds: List<String>) -> Unit = { _, _ -> },
+  onDeleteDraftVariant: (variantId: String, onDone: (Boolean) -> Unit) -> Unit = { _, _ -> },
   modifier: Modifier = Modifier,
 ) {
   val resp = currentResponsive()
-  var selectedTab by remember { mutableIntStateOf(0) } // 0=Orders, 1=Menu Prices, 2=Payouts
+  var localSelectedTab by remember { mutableIntStateOf(0) } // 0=Orders, 1=Supply, 2=Deals, 3=Payouts, 4=Feedback
+  val selectedTab = if (onSelectTab != null) uiState.merchantSelectedTab else localSelectedTab
   var editingItem by remember { mutableStateOf<MerchantProductPrice?>(null) }
+  var editingPricingItem by remember { mutableStateOf<MerchantProductPricingItem?>(null) }
   val profile = uiState.merchantProfile
   val avail = uiState.merchantAvailability
   val unackOrders = remember(uiState.merchantOrders) {
-    uiState.merchantOrders.filter { it.status == OrderStatus.PLACED }
+    uiState.merchantOrders.filter { it.status == OrderStatus.PLACED && !it.unpaidRiskFlag }
   }
 
   Column(
@@ -299,25 +322,40 @@ fun MerchantDashboardScreen(
           .fillMaxWidth()
           .padding(horizontal = resp.horizontalPadding),
       ) {
-        Row(modifier = Modifier.padding(4.dp)) {
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(4.dp),
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
           listOf(
             0 to "Orders",
             1 to "Supply",
-            2 to "Payouts",
+            2 to "Deals",
+            3 to "Payouts",
+            4 to "Feedback",
           ).forEach { (idx, label) ->
             val selected = selectedTab == idx
             Surface(
               shape = RoundedCornerShape(10.dp),
               color = if (selected) BfcRed else Color.Transparent,
               modifier = Modifier
-                .weight(1f)
                 .height(48.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .clickable { selectedTab = idx }
+                .clickable { if (onSelectTab != null) onSelectTab(idx) else localSelectedTab = idx }
                 .testTag("merchant_tab_${label.lowercase()}"),
             ) {
-              Box(contentAlignment = Alignment.Center) {
-                Text(label, style = MaterialTheme.typography.labelLarge, color = if (selected) BfcWhite else BfcCharcoal)
+              Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.padding(horizontal = 14.dp),
+              ) {
+                Text(
+                  text = label,
+                  style = MaterialTheme.typography.labelLarge,
+                  color = if (selected) BfcWhite else BfcCharcoal,
+                  maxLines = 1,
+                )
               }
             }
           }
@@ -332,17 +370,47 @@ fun MerchantDashboardScreen(
           horizontalPadding = resp.horizontalPadding,
           onOrderAction = onOrderAction,
         )
-        1 -> MerchantSupplyList(
-          items = uiState.merchantProducts,
-          horizontalPadding = resp.horizontalPadding,
-          onEditPrice = { editingItem = it },
-          onToggleStock = { item ->
-            onSubmitSupplyPrice(item.productId, null, null, null, !item.isOutOfStockToday)
-          },
+        1 -> if (uiState.merchantPricingCatalog.isNotEmpty()) {
+          MerchantPricingCatalogList(
+            items = uiState.merchantPricingCatalog,
+            isBusy = uiState.isMerchantPricingBusy || uiState.isRoleBusy,
+            horizontalPadding = resp.horizontalPadding,
+            onConfigurePricing = { editingPricingItem = it },
+            onToggleStock = { item ->
+              onSubmitSupplyPrice(item.productId, null, null, null, !item.isOutOfStockToday)
+            },
+            onToggleVariantActive = onToggleVariantActive,
+            onReorderVariants = onReorderVariants,
+          )
+        } else {
+          MerchantSupplyList(
+            items = uiState.merchantProducts,
+            horizontalPadding = resp.horizontalPadding,
+            onEditPrice = { editingItem = it },
+            onToggleStock = { item ->
+              onSubmitSupplyPrice(item.productId, null, null, null, !item.isOutOfStockToday)
+            },
+          )
+        }
+        2 -> MerchantDealsTab(
+          deals = uiState.merchantDeals,
+          catalogProducts = uiState.merchantProducts,
+          isBusy = uiState.isMerchantDealsBusy || uiState.isRoleBusy,
+          onUpsertDeal = onUpsertDeal,
+          onTogglePause = onToggleDealPause,
+          onRefresh = onRefreshDeals,
         )
-        else -> MerchantPayoutsList(
+        3 -> MerchantPayoutsList(
           payouts = uiState.merchantPayouts,
           horizontalPadding = resp.horizontalPadding,
+        )
+        else -> MerchantFeedbackTab(
+          instructions = uiState.merchantInstructions,
+          isLoading = uiState.isLoadingMerchantInstructions,
+          errorMessage = uiState.merchantInstructionsError,
+          horizontalPadding = resp.horizontalPadding,
+          onRefresh = onRefreshInstructions,
+          onRespond = onRespondToInstruction,
         )
       }
     }
@@ -356,6 +424,21 @@ fun MerchantDashboardScreen(
         editingItem = null
         onSubmitSupplyPrice(item.productId, std, half, full, null)
       },
+    )
+  }
+
+  editingPricingItem?.let { item ->
+    MerchantPricingEditorDialog(
+      item = item,
+      isBusy = uiState.isMerchantPricingBusy || uiState.isRoleBusy,
+      onDismiss = { editingPricingItem = null },
+      onSubmit = { req ->
+        onSubmitProductPricing(req) { ok ->
+          if (ok) editingPricingItem = null
+        }
+      },
+      onToggleVariantActive = onToggleVariantActive,
+      onDeleteDraftVariant = onDeleteDraftVariant,
     )
   }
 }
@@ -376,6 +459,7 @@ private fun MerchantOrdersList(
   }
 
   LazyColumn(
+    modifier = Modifier.testTag("merchant_orders_list"),
     contentPadding = PaddingValues(horizontal = horizontalPadding, vertical = 6.dp),
     verticalArrangement = Arrangement.spacedBy(10.dp),
   ) {
@@ -407,8 +491,41 @@ private fun MerchantOrdersList(
               )
             }
           }
+          if (order.unpaidRiskFlag) {
+            Surface(
+              shape = RoundedCornerShape(12.dp),
+              color = BfcRedSoft,
+              border = BorderStroke(1.dp, BfcRed.copy(alpha = 0.6f)),
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("merchant_order_unpaid_warning_${order.orderId}"),
+            ) {
+              Row(
+                modifier = Modifier.padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                Icon(Icons.Filled.WarningAmber, contentDescription = null, tint = BfcRed)
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    text = order.unpaidRiskLabel ?: "UNPAID — PAYMENT NOT VERIFIED",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = BfcRed,
+                    fontWeight = FontWeight.ExtraBold,
+                  )
+                  Text(
+                    text = order.provisionalMerchantWarning
+                      ?: "DO NOT PREPARE OR DISPATCH — WAITING FOR PAYMENT VERIFICATION",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = BfcCharcoal,
+                    fontWeight = FontWeight.Bold,
+                  )
+                }
+              }
+            }
+          }
           Text(
-            order.items.joinToString(", ") { "${it.quantity}× ${it.name} (${it.size.label})" },
+            order.items.joinToString(", ") { "${it.quantity}× ${it.name} (${it.optionDisplayLabel})" },
             style = MaterialTheme.typography.bodyMedium,
             color = BfcCharcoal,
           )
@@ -420,6 +537,7 @@ private fun MerchantOrdersList(
 
           val uuid = order.dbOrderUuid
           if (uuid != null) {
+            val prepBlocked = order.unpaidRiskFlag
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
               when (order.status) {
                 OrderStatus.PLACED -> {
@@ -430,9 +548,10 @@ private fun MerchantOrdersList(
                   ) { Text("Reject", color = BfcRed) }
                   Button(
                     onClick = { onOrderAction(uuid, "ACCEPT") },
+                    enabled = !prepBlocked,
                     colors = ButtonDefaults.buttonColors(containerColor = BfcSuccess),
-                    modifier = Modifier.weight(1f).height(48.dp),
-                  ) { Text("Accept", color = BfcWhite) }
+                    modifier = Modifier.weight(1f).height(48.dp).testTag("merchant_accept_order_${order.orderId}"),
+                  ) { Text(if (prepBlocked) "Payment Pending" else "Accept", color = BfcWhite) }
                 }
                 OrderStatus.MERCHANT_ACCEPTED -> {
                   OutlinedButton(
@@ -441,19 +560,180 @@ private fun MerchantOrdersList(
                   ) { Text("Reject", color = BfcRed) }
                   Button(
                     onClick = { onOrderAction(uuid, "START_PREPARING") },
+                    enabled = !prepBlocked,
                     colors = ButtonDefaults.buttonColors(containerColor = BfcRed),
-                    modifier = Modifier.weight(1f).height(48.dp),
+                    modifier = Modifier.weight(1f).height(48.dp).testTag("merchant_start_prep_${order.orderId}"),
                   ) { Text("Start Prep", color = BfcWhite) }
                 }
                 OrderStatus.PREPARING -> {
                   Button(
                     onClick = { onOrderAction(uuid, "MARK_READY") },
+                    enabled = !prepBlocked,
                     colors = ButtonDefaults.buttonColors(containerColor = BfcSuccess),
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("merchant_mark_ready_${order.orderId}"),
                   ) { Text("Mark Ready & Dispatch Rider", color = BfcWhite) }
                 }
                 else -> Unit
               }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun MerchantPricingCatalogList(
+  items: List<MerchantProductPricingItem>,
+  isBusy: Boolean,
+  horizontalPadding: androidx.compose.ui.unit.Dp,
+  onConfigurePricing: (MerchantProductPricingItem) -> Unit,
+  onToggleStock: (MerchantProductPricingItem) -> Unit,
+  onToggleVariantActive: (String, Boolean) -> Unit,
+  onReorderVariants: (String, List<String>) -> Unit,
+) {
+  LazyColumn(
+    contentPadding = PaddingValues(horizontal = horizontalPadding, vertical = 6.dp),
+    verticalArrangement = Arrangement.spacedBy(10.dp),
+  ) {
+    items(items, key = { it.productId }) { item ->
+      Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = BfcWhite,
+        border = BorderStroke(1.dp, BfcBorder),
+        modifier = Modifier.fillMaxWidth().testTag("merchant_pricing_card_${item.productId}"),
+      ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+          ) {
+            Column(modifier = Modifier.weight(1f)) {
+              Text(item.productName, style = MaterialTheme.typography.titleMedium, color = BfcCharcoal, fontWeight = FontWeight.Bold)
+              Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                  modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(BfcInfoBlueSoft)
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                  Text(item.pricingMode.label, style = MaterialTheme.typography.labelSmall, color = BfcInfoBlue, fontWeight = FontWeight.Bold)
+                }
+                if (item.hasPendingPriceChange || item.approvalStatus == "PENDING") {
+                  Box(
+                    modifier = Modifier
+                      .clip(RoundedCornerShape(8.dp))
+                      .background(BfcOrangeSoft)
+                      .padding(horizontal = 8.dp, vertical = 2.dp),
+                  ) {
+                    Text("Review Pending", style = MaterialTheme.typography.labelSmall, color = BfcOrange, fontWeight = FontWeight.Bold)
+                  }
+                }
+              }
+            }
+          }
+
+          when (item.pricingMode) {
+            PricingMode.FIXED -> {
+              Text(
+                text = "Base Price: ${PricingCalculator.formatPkr(item.approvedBaseStdPkr)}" +
+                  (item.pendingBaseStdPkr?.let { " • Pending: ${PricingCalculator.formatPkr(it)}" }.orEmpty()),
+                style = MaterialTheme.typography.bodySmall,
+                color = BfcCharcoal,
+              )
+            }
+            PricingMode.HALF_FULL -> {
+              val hText = "${item.halfLabel}: ${PricingCalculator.formatPkr(item.approvedBaseHalfPkr)}${if (!item.isHalfActive) " (Off)" else ""}"
+              val fText = "${item.fullLabel}: ${PricingCalculator.formatPkr(item.approvedBaseFullPkr)}${if (!item.isFullActive) " (Off)" else ""}"
+              Text("$hText • $fText", style = MaterialTheme.typography.bodySmall, color = BfcCharcoal)
+            }
+            PricingMode.VARIANT -> {
+              val sorted = remember(item.variants) { item.variants.sortedBy { it.sortOrder } }
+              if (sorted.isEmpty()) {
+                Text("No variants configured yet.", style = MaterialTheme.typography.bodySmall, color = BfcMutedText)
+              } else {
+                val allSavedIds = sorted.mapNotNull { it.variantId }
+                sorted.forEachIndexed { idx, v ->
+                  val vId = v.variantId
+                  Row(
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .clip(RoundedCornerShape(10.dp))
+                      .background(BfcBackground)
+                      .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                  ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                      val title = (v.pendingDisplayName ?: v.displayName) +
+                        v.sizeMeasurement.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()
+                      Text(title, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = BfcCharcoal)
+                      Text(
+                        text = "Base: ${PricingCalculator.formatPkr(v.pendingBasePricePkr ?: v.merchantBasePricePkr)} • ${v.approvalStatus}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (v.approvalStatus == "APPROVED") BfcSuccess else BfcOrange,
+                      )
+                    }
+                    if (vId != null && allSavedIds.size == sorted.size && sorted.size > 1) {
+                      IconButton(
+                        enabled = !isBusy && idx > 0,
+                        onClick = {
+                          val reordered = allSavedIds.toMutableList()
+                          val swapped = reordered[idx - 1]
+                          reordered[idx - 1] = reordered[idx]
+                          reordered[idx] = swapped
+                          onReorderVariants(item.productId, reordered)
+                        },
+                      ) {
+                        Icon(Icons.Filled.ArrowUpward, contentDescription = "Move variant up", tint = BfcCharcoal)
+                      }
+                      IconButton(
+                        enabled = !isBusy && idx < sorted.lastIndex,
+                        onClick = {
+                          val reordered = allSavedIds.toMutableList()
+                          val swapped = reordered[idx + 1]
+                          reordered[idx + 1] = reordered[idx]
+                          reordered[idx] = swapped
+                          onReorderVariants(item.productId, reordered)
+                        },
+                      ) {
+                        Icon(Icons.Filled.ArrowDownward, contentDescription = "Move variant down", tint = BfcCharcoal)
+                      }
+                    }
+                    if (vId != null) {
+                      Switch(
+                        checked = v.isActive,
+                        enabled = !isBusy,
+                        onCheckedChange = { checked -> onToggleVariantActive(vId, checked) },
+                      )
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          if (!item.rejectionReason.isNullOrBlank()) {
+            Text("Rejected: ${item.rejectionReason}", style = MaterialTheme.typography.bodySmall, color = BfcRed)
+          }
+
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedButton(
+              onClick = { onToggleStock(item) },
+              enabled = !isBusy,
+              modifier = Modifier.weight(1f).height(48.dp),
+            ) {
+              Text(if (item.isOutOfStockToday) "Mark In Stock" else "Mark Out Today", color = if (item.isOutOfStockToday) BfcSuccess else BfcRed)
+            }
+            Button(
+              onClick = { onConfigurePricing(item) },
+              enabled = !isBusy,
+              colors = ButtonDefaults.buttonColors(containerColor = BfcRed),
+              modifier = Modifier.weight(1f).height(48.dp).testTag("merchant_configure_pricing_${item.productId}"),
+            ) {
+              Text("Configure Pricing", color = BfcWhite, fontWeight = FontWeight.Bold)
             }
           }
         }

@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.DeliveryDining
 import androidx.compose.material.icons.filled.FactCheck
+import androidx.compose.material.icons.filled.Feedback
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.LocalOffer
@@ -36,6 +37,7 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.filled.Percent
 import androidx.compose.material.icons.filled.PriceChange
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Refresh
@@ -127,7 +129,7 @@ fun SuperAdminShellScreen(
   onUpsertProduct: (RpcAdminUpsertProductRequest, (Boolean) -> Unit) -> Unit,
   onSetAreaOverride: (RpcAdminSetAreaOverrideRequest, (Boolean) -> Unit) -> Unit,
   onSupplyPriceFilterChange: (String) -> Unit,
-  onReviewSupplyPrice: (String, String, Boolean, String, (Boolean) -> Unit) -> Unit,
+  onReviewSupplyPrice: (String, String, Boolean, String, String?, (Boolean) -> Unit) -> Unit,
   onLoadPriceHistory: (String?, String?) -> Unit,
   onClearPriceHistory: () -> Unit,
   onLogout: () -> Unit,
@@ -354,6 +356,50 @@ fun SuperAdminShellScreen(
           onLoadPriceHistory = onLoadPriceHistory,
           onClearPriceHistory = onClearPriceHistory,
         )
+        AdminSection.DEAL_APPROVALS -> SuperAdminDealApprovalsContent(
+          deals = opsState.adminDeals,
+          statusFilter = opsState.adminDealsStatusFilter,
+          isBusy = opsState.isLoading || opsState.isMutating,
+          onSelectFilter = opsViewModel::setAdminDealsStatusFilter,
+          onReviewDeal = opsViewModel::reviewDeal,
+          onSetPromotion = { id, feat, prio, susp, reason ->
+            opsViewModel.setDealPromotion(id, feat, prio, susp, reason)
+          },
+        )
+        AdminSection.PLATFORM_PRICING -> SuperAdminPlatformPricingContent(
+          settings = opsState.platformPricing,
+          isBusy = opsState.isLoading || opsState.isMutating,
+          onUpdateMarkup = opsViewModel::updatePlatformMarkup,
+          onRefresh = opsViewModel::refreshPlatformPricing,
+        )
+        AdminSection.DELIVERY_PRICING -> SuperAdminDeliveryPricingContent(
+          rules = opsState.deliveryPricingRules,
+          history = opsState.deliveryPricingHistory,
+          isBusy = opsState.isLoading || opsState.isMutating,
+          onUpsertRule = opsViewModel::upsertDeliveryPricingRule,
+        )
+        AdminSection.MERCHANT_CHARGES -> SuperAdminMerchantChargesContent(
+          charges = opsState.merchantCharges,
+          activeHistory = opsState.activeMerchantChargeHistory,
+          selectedHistoryMerchantId = opsState.selectedChargeMerchantId,
+          isBusy = opsState.isLoading || opsState.isMutating,
+          onUpsertCharge = opsViewModel::upsertMerchantPlatformCharge,
+          onLoadHistory = opsViewModel::loadMerchantChargeHistory,
+          onClearHistory = opsViewModel::clearMerchantChargeHistory,
+          onRefresh = opsViewModel::refreshMerchantCharges,
+        )
+        AdminSection.PAYMENT_MANAGEMENT -> SuperAdminPaymentManagementContent(
+          accounts = opsState.paymentAccounts,
+          accountHistory = opsState.paymentAccountHistory,
+          submissions = opsState.prepaidSubmissions,
+          submissionFilter = opsState.prepaidSubmissionFilter,
+          isBusy = opsState.isLoading || opsState.isMutating,
+          onFilterChange = opsViewModel::setPrepaidSubmissionFilter,
+          onUpsertAccount = opsViewModel::upsertPaymentAccount,
+          onVerifySubmission = opsViewModel::verifyPrepaidPayment,
+          onRejectSubmission = opsViewModel::rejectPrepaidPayment,
+          onRefresh = opsViewModel::refreshPaymentManagement,
+        )
         AdminSection.ORDERS -> SuperAdminOrdersContent(
           opsState = opsState,
           onSearchChange = { q -> opsViewModel.updateOrderFilters(search = q, auto = false) },
@@ -419,6 +465,23 @@ fun SuperAdminShellScreen(
           onSendReply = opsViewModel::sendSupportReply,
           onUpdateComplaint = opsViewModel::updateComplaint,
         )
+        AdminSection.CUSTOMER_REVIEWS -> SuperAdminCustomerReviewsContent(
+          reviews = opsState.customerReviews,
+          merchantOptions = uiState.merchants.map { it.id to it.name },
+          selectedMerchantId = opsState.reviewMerchantFilter,
+          selectedCategory = opsState.reviewCategoryFilter,
+          selectedStatus = opsState.reviewStatusFilter,
+          selectedDateFilter = opsState.reviewDateFilter,
+          activeDetail = opsState.activeReviewDetail,
+          isBusy = opsState.isLoading || opsState.isMutating,
+          onFilterChange = opsViewModel::updateReviewFilters,
+          onOpenDetail = opsViewModel::openCustomerReviewDetail,
+          onCloseDetail = opsViewModel::closeCustomerReviewDetail,
+          onUpdateStatus = opsViewModel::updateCustomerReviewStatus,
+          onAddInternalNote = opsViewModel::addCustomerReviewNote,
+          onIssueInstruction = opsViewModel::issueMerchantInstruction,
+          onRefresh = opsViewModel::refreshCustomerReviews,
+        )
         AdminSection.DELIVERY_AREAS -> SuperAdminDeliveryAreasContent(
           opsState = opsState,
           onRefresh = onRefresh,
@@ -439,6 +502,7 @@ fun SuperAdminShellScreen(
           opsState = opsState,
           onRefresh = onRefresh,
           onUpsertSetting = opsViewModel::upsertSetting,
+          onUpsertSupportContact = opsViewModel::upsertSupportContact,
         )
         AdminSection.AUDIT_LOGS -> SuperAdminAuditLogsContent(
           uiState = uiState,
@@ -632,6 +696,11 @@ private fun sectionIcon(section: AdminSection): ImageVector = when (section) {
   AdminSection.MERCHANT_APPROVALS -> Icons.Filled.FactCheck
   AdminSection.PRODUCTS -> Icons.Filled.Inventory2
   AdminSection.PRICE_APPROVALS -> Icons.Filled.PriceChange
+  AdminSection.DEAL_APPROVALS -> Icons.Filled.LocalOffer
+  AdminSection.PLATFORM_PRICING -> Icons.Filled.PriceChange
+  AdminSection.MERCHANT_CHARGES -> Icons.Filled.Percent
+  AdminSection.DELIVERY_PRICING -> Icons.Filled.DeliveryDining
+  AdminSection.PAYMENT_MANAGEMENT -> Icons.Filled.AccountBalanceWallet
   AdminSection.ORDERS -> Icons.Filled.ReceiptLong
   AdminSection.RIDERS -> Icons.Filled.DeliveryDining
   AdminSection.CUSTOMERS -> Icons.Filled.People
@@ -640,6 +709,7 @@ private fun sectionIcon(section: AdminSection): ImageVector = when (section) {
   AdminSection.SETTLEMENTS -> Icons.Filled.Payments
   AdminSection.EXPENSES -> Icons.Filled.MoneyOff
   AdminSection.CHATS -> Icons.Filled.Chat
+  AdminSection.CUSTOMER_REVIEWS -> Icons.Filled.Feedback
   AdminSection.DELIVERY_AREAS -> Icons.Filled.LocationOn
   AdminSection.OFFERS -> Icons.Filled.LocalOffer
   AdminSection.REPORTS -> Icons.Filled.Assessment
