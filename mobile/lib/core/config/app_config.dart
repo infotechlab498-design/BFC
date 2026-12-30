@@ -41,9 +41,6 @@ class AppConfig {
   static String _firebaseVapidKey = const String.fromEnvironment(
     'FIREBASE_VAPID_KEY',
   );
-  static String _googleMapsApiKey = const String.fromEnvironment(
-    'GOOGLE_MAPS_API_KEY',
-  );
 
   /// Live merchant-ops RPCs and tables exist only after
   /// `20261228240000_merchant_ops.sql` is applied. Calling them earlier
@@ -61,7 +58,6 @@ class AppConfig {
   static String get googleDriveDatabaseUrl => _googleDriveDatabaseUrl;
   static String get productsSheetCsvUrl => _productsSheetCsvUrl;
   static String get firebaseVapidKey => _firebaseVapidKey;
-  static String get googleMapsApiKey => _googleMapsApiKey;
   static bool get merchantOpsSqlApplied => _merchantOpsSqlApplied;
 
   static bool get hasCloudinaryUpload =>
@@ -119,10 +115,6 @@ class AppConfig {
       _firebaseVapidKey = _firstNonEmpty(
         _firebaseVapidKey,
         decoded['FIREBASE_VAPID_KEY'],
-      );
-      _googleMapsApiKey = _firstNonEmpty(
-        _googleMapsApiKey,
-        decoded['GOOGLE_MAPS_API_KEY'],
       );
       if (!_merchantOpsSqlApplied) {
         final flag = '${decoded['MERCHANT_OPS_SQL'] ?? ''}'

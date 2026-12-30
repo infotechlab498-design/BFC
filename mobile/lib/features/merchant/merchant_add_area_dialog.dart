@@ -74,7 +74,10 @@ class MerchantAreaCoverageTile extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           if (area.selected)
-            TextButton(onPressed: onEditRadius, child: Text(radiusLabel)),
+            TextButton(
+              onPressed: onEditRadius,
+              child: Text(radiusLabel),
+            ),
           Checkbox(
             value: area.selected,
             activeColor: activeColor,
@@ -346,11 +349,7 @@ class _MerchantAddAreaDialogState extends State<MerchantAddAreaDialog> {
 
   Future<void> _runSearch(String value) async {
     try {
-      final results = await _search.suggest(
-        value,
-        city: _city.text,
-        hint: _name.text,
-      );
+      final results = await _search.suggest(value, city: _city.text);
       if (!mounted || _locationQuery.text.trim() != value.trim()) return;
       setState(() {
         _suggestions = results;
@@ -362,7 +361,7 @@ class _MerchantAddAreaDialogState extends State<MerchantAddAreaDialog> {
       setState(() {
         _searching = false;
         _suggestions = const [];
-        _error = friendlyPlaceSearchError(error);
+        _error = '$error'.replaceFirst('Bad state: ', '');
       });
     }
   }
@@ -537,7 +536,7 @@ class _MerchantAddAreaDialogState extends State<MerchantAddAreaDialog> {
                     onChanged: _onQueryChanged,
                     decoration: InputDecoration(
                       labelText: 'Search location',
-                      hintText: 'Type an area or paste latitude, longitude',
+                      hintText: 'Type a street, sector, or area',
                       prefixIcon: const Icon(Icons.search),
                       suffixIcon: _searching
                           ? const Padding(
