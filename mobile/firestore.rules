@@ -1,0 +1,34 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Public visitor catalog. Writes stay on the trusted backend.
+    match /public_catalog/{docId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    match /public_health/{docId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    match /public_offers/{docId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    // Order feeds are written by backend webhooks and read only by signed-in
+    // owners. The Flutter app still treats Supabase as the order source of truth.
+    match /order_feeds/{orderId} {
+      allow read: if request.auth != null
+        && (resource.data.customer_id == request.auth.uid
+            || resource.data.merchant_uid == request.auth.uid
+            || resource.data.rider_uid == request.auth.uid);
+      allow write: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

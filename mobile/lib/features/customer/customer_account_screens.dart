@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/location/place_search.dart';
+import '../../core/payments/external_payment_launcher.dart';
 import '../../core/theme/bfc_colors.dart';
 import '../../core/theme/bfc_responsive.dart';
 import '../../core/utils/formatters.dart';
@@ -26,10 +27,12 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
   late final TextEditingController _landmark;
   late final TextEditingController _search;
   final _placeSearch = PlaceSearchService();
+  final _paymentLauncher = ExternalPaymentLauncher();
   Timer? _searchDebounce;
   List<PlaceSuggestion> _suggestions = const [];
   bool _searching = false;
   String? _searchError;
+  bool _prepaidPaymentCompleted = false;
 
   @override
   void initState() {
@@ -369,11 +372,173 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
                         selected: !isCodSelected,
                         title: 'Prepaid Order (Required Default)',
                         subtitle: 'Online gateway integration is pending. Orders are queued in Awaiting Payment and sent to the kitchen only after verified payment & Admin approval.',
-                        onTap: () => ref
-                            .read(appControllerProvider.notifier)
-                            .selectPaymentMethod('PREPAID'),
+                        onTap: () {
+                          setState(() => _prepaidPaymentCompleted = false);
+                          ref
+                              .read(appControllerProvider.notifier)
+                              .selectPaymentMethod('PREPAID');
+                        },
                       ),
                       if (!isCodSelected) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: BfcColors.redSoft,
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: BfcColors.red),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                'Pay to BFC admin',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 16,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Row(
+                                children: [
+                                  const Expanded(
+                                    child: Text(
+                                      adminPaymentNumber,
+                                      style: TextStyle(
+                                        fontSize: 21,
+                                        fontWeight: FontWeight.w900,
+                                        letterSpacing: 0.8,
+                                      ),
+                                    ),
+                                  ),
+                                  FilledButton.icon(
+                                    onPressed: () async {
+                                      final copied = await _paymentLauncher
+                                          .copyNumber(adminPaymentNumber);
+                                      if (!context.mounted) return;
+                                      ScaffoldMessenger.of(
+                                        context,
+                                      ).showSnackBar(
+                                        SnackBar(
+                                          content: Text(
+                                            copied
+                                                ? 'Payment number copied.'
+                                                : 'Could not copy the number.',
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                    icon: const Icon(Icons.copy, size: 16),
+                                    label: const Text('Copy'),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+                              Row(
+                                children: [
+                                  for (final provider in const [
+                                    ('JAZZCASH', 'JazzCash', 'JC', Colors.red),
+                                    (
+                                      'EASYPAISA',
+                                      'Easypaisa',
+                                      'EP',
+                                      Colors.green,
+                                    ),
+                                    (
+                                      'NAYAPAY',
+                                      'NayaPay',
+                                      'NP',
+                                      Colors.deepPurple,
+                                    ),
+                                  ])
+                                    Expanded(
+                                      child: Padding(
+                                        padding: EdgeInsets.only(
+                                          right: provider.$1 == 'NAYAPAY'
+                                              ? 0
+                                              : 6,
+                                        ),
+                                        child: OutlinedButton(
+                                          onPressed: () async {
+                                            ref
+                                                .read(
+                                                  appControllerProvider
+                                                      .notifier,
+                                                )
+                                                .selectPaymentProvider(
+                                                  provider.$1,
+                                                );
+                                            final error = await _paymentLauncher
+                                                .launchProvider(provider.$1);
+                                            if (!context.mounted) return;
+                                            if (error != null) {
+                                              ScaffoldMessenger.of(
+                                                context,
+                                              ).showSnackBar(
+                                                SnackBar(content: Text(error)),
+                                              );
+                                            }
+                                          },
+                                          child: Column(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Container(
+                                                width: 34,
+                                                height: 34,
+                                                alignment: Alignment.center,
+                                                decoration: BoxDecoration(
+                                                  color: provider.$4,
+                                                  shape: BoxShape.circle,
+                                                ),
+                                                child: Text(
+                                                  provider.$3,
+                                                  style: const TextStyle(
+                                                    color: Colors.white,
+                                                    fontWeight: FontWeight.w900,
+                                                  ),
+                                                ),
+                                              ),
+                                              const SizedBox(height: 4),
+                                              Text(
+                                                provider.$2,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                  fontSize: 10,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              const Text(
+                                'Copy the number, open your payment app, enter it, and complete the transfer.',
+                                style: TextStyle(
+                                  color: BfcColors.mutedText,
+                                  fontSize: 12,
+                                ),
+                              ),
+                              CheckboxListTile(
+                                contentPadding: EdgeInsets.zero,
+                                value: _prepaidPaymentCompleted,
+                                onChanged: (value) => setState(
+                                  () =>
+                                      _prepaidPaymentCompleted = value ?? false,
+                                ),
+                                title: const Text(
+                                  'I have completed the payment',
+                                  style: TextStyle(fontWeight: FontWeight.w700),
+                                ),
+                                controlAffinity:
+                                    ListTileControlAffinity.leading,
+                              ),
+                            ],
+                          ),
+                        ),
                         const SizedBox(height: 10),
                         RadioGroup<String>(
                           groupValue: state.selectedPaymentProvider,
@@ -409,9 +574,12 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
                         subtitle: codEligible
                             ? 'Pay in PKR on arrival. Your monthly eligibility is active.'
                             : 'Complete 5 verified delivered orders in a month (PKT) to unlock COD.',
-                        onTap: () => ref
-                            .read(appControllerProvider.notifier)
-                            .selectPaymentMethod('COD'),
+                        onTap: () {
+                          setState(() => _prepaidPaymentCompleted = false);
+                          ref
+                              .read(appControllerProvider.notifier)
+                              .selectPaymentMethod('COD');
+                        },
                       ),
                       if (loyalty?.availableRewardCodes.isNotEmpty == true ||
                           (state.appliedRewardCode?.isNotEmpty ?? false)) ...[
@@ -541,8 +709,12 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
                 child: BfcPrimaryButton(
                   text: state.placingOrder
                       ? 'Placing order…'
+                      : !isCodSelected && !_prepaidPaymentCompleted
+                      ? 'Complete payment to place order'
                       : 'Place Order • ${formatPkr(state.cartTotal)}',
-                  enabled: !state.placingOrder,
+                  enabled:
+                      !state.placingOrder &&
+                      (isCodSelected || _prepaidPaymentCompleted),
                   showArrow: true,
                   onClick: () async {
                     final order = await ref
@@ -1380,6 +1552,10 @@ class _PrepaidProofCard extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final providerName =
+        state.selectedPaymentProvider?.toString().replaceAll('_', ' ') ??
+        'Prepaid';
+    final launcher = ExternalPaymentLauncher();
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
@@ -1399,6 +1575,10 @@ class _PrepaidProofCard extends ConsumerWidget {
           ),
           const Text(
             'DO NOT PREPARE OR DISPATCH — WAITING FOR PAYMENT VERIFICATION',
+          ),
+          const SizedBox(height: 10),
+          const Text(
+            'After payment, enter the transaction ID below. You can also send the payment screenshot to admin on WhatsApp with the order details and delivery location.',
           ),
           const SizedBox(height: 8),
           RadioGroup<String>(
@@ -1428,6 +1608,29 @@ class _PrepaidProofCard extends ConsumerWidget {
               labelText: 'Transaction reference',
             ),
             onChanged: ref.read(appControllerProvider.notifier).updateTxnRef,
+          ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: () async {
+              final opened = await launcher.openWhatsApp(
+                orderCode: order.orderId,
+                amountPkr: order.totalPkr,
+                providerName: providerName,
+                deliveryAddress: order.deliveryAddress,
+              );
+              if (!context.mounted) return;
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    opened
+                        ? 'WhatsApp opened. Attach the payment screenshot.'
+                        : 'Could not open WhatsApp.',
+                  ),
+                ),
+              );
+            },
+            icon: const Icon(Icons.chat),
+            label: const Text('Send screenshot on WhatsApp'),
           ),
           const SizedBox(height: 8),
           FilledButton(

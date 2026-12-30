@@ -223,7 +223,7 @@ class _DeliveryAreaDialogState extends State<DeliveryAreaDialog> {
                   onChanged: _onQueryChanged,
                   decoration: InputDecoration(
                     labelText: 'Search exact location',
-                    hintText: 'Type a street, sector, or area',
+                    hintText: 'Type an area or paste latitude, longitude',
                     prefixIcon: const Icon(Icons.search),
                     suffixIcon: _searching
                         ? const Padding(

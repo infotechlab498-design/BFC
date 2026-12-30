@@ -2,6 +2,8 @@ import 'package:bfc/core/location/place_search.dart';
 import 'package:bfc/features/admin/delivery_area_dialog.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 class _FakePlaceSearch extends PlaceSearchService {
   @override
@@ -99,6 +101,27 @@ void main() {
     expect(
       placeSearchQuery('Satellite Town Rawalpindi', 'Rawalpindi'),
       'Satellite Town Rawalpindi',
+    );
+  });
+
+  test('location search has a bounded timeout', () async {
+    final service = PlaceSearchService(
+      client: MockClient((_) async {
+        await Future<void>.delayed(const Duration(seconds: 1));
+        return http.Response('[]', 200);
+      }),
+      searchTimeout: const Duration(milliseconds: 25),
+    );
+
+    await expectLater(
+      service.suggest('Satellite Town', city: 'Rawalpindi'),
+      throwsA(
+        isA<StateError>().having(
+          (error) => '$error',
+          'message',
+          contains('timed out'),
+        ),
+      ),
     );
   });
 

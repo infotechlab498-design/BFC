@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
@@ -38,14 +39,20 @@ const _searchHeaders = {
 
 /// Location autosuggestions from OpenStreetMap, with Google Maps when a key exists.
 class PlaceSearchService {
-  PlaceSearchService({http.Client? client, String? googleMapsApiKey})
-    : _client = client ?? http.Client(),
-      // Optional override used by tests and local config.
-      // ignore: prefer_initializing_formals
-      _googleMapsApiKey = googleMapsApiKey;
+  PlaceSearchService({
+    http.Client? client,
+    String? googleMapsApiKey,
+    Duration searchTimeout = const Duration(seconds: 8),
+  }) : _client = client ?? http.Client(),
+       // ignore: prefer_initializing_formals
+       _searchTimeout = searchTimeout,
+       // Optional override used by tests and local config.
+       // ignore: prefer_initializing_formals
+       _googleMapsApiKey = googleMapsApiKey;
 
   final http.Client _client;
   final String? _googleMapsApiKey;
+  final Duration _searchTimeout;
   final Map<String, PlaceBias> _cityBias = {};
   final Map<String, List<PlaceSuggestion>> _queryCache = {};
 
@@ -53,6 +60,19 @@ class PlaceSearchService {
       (_googleMapsApiKey ?? AppConfig.googleMapsApiKey).trim();
 
   Future<List<PlaceSuggestion>> suggest(
+    String query, {
+    String city = '',
+    String hint = '',
+  }) {
+    return _suggest(query, city: city, hint: hint).timeout(
+      _searchTimeout,
+      onTimeout: () => throw StateError(
+        friendlyPlaceSearchError(TimeoutException('Location search timed out')),
+      ),
+    );
+  }
+
+  Future<List<PlaceSuggestion>> _suggest(
     String query, {
     String city = '',
     String hint = '',
@@ -232,7 +252,7 @@ List<String> placeSearchQueries(
   String city = '',
   String hint = '',
 }) {
-    final queries = <String>[];
+  final queries = <String>[];
   void add(String value) {
     final text = value.trim().replaceAll(RegExp(r'\s+'), ' ');
     if (text.length < 3) return;
@@ -288,9 +308,8 @@ String normalizePlaceQuery(String query) {
 
 PlaceSuggestion? parsePinnedLocation(String query) {
   final text = query.trim();
-  final coords = RegExp(
-    r'(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)',
-  ).firstMatch(text);
+  final coords = RegExp(r'(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)')
+      .firstMatch(text);
   if (coords != null) {
     final lat = double.tryParse(coords.group(1)!);
     final lng = double.tryParse(coords.group(2)!);
@@ -342,9 +361,7 @@ List<PlaceSuggestion> rankPlaceSuggestions(
       city: city,
       hint: hint,
       query: query,
-    ).compareTo(
-      placeSuggestionScore(a, city: city, hint: hint, query: query),
-    );
+    ).compareTo(placeSuggestionScore(a, city: city, hint: hint, query: query));
     if (score != 0) return score;
     return a.label.compareTo(b.label);
   });
@@ -357,8 +374,8 @@ int placeSuggestionScore(
   String hint = '',
   String query = '',
 }) {
-  final haystack =
-      '${suggestion.name} ${suggestion.city} ${suggestion.label}'.toLowerCase();
+  final haystack = '${suggestion.name} ${suggestion.city} ${suggestion.label}'
+      .toLowerCase();
   var score = 0;
   final cityText = city.trim().toLowerCase();
   if (cityText.isNotEmpty && haystack.contains(cityText)) score += 4;
@@ -376,8 +393,8 @@ bool _placeSearchLooksResolved(
   required String hint,
   required String query,
 }) {
-  final haystack =
-      '${suggestion.name} ${suggestion.city} ${suggestion.label}'.toLowerCase();
+  final haystack = '${suggestion.name} ${suggestion.city} ${suggestion.label}'
+      .toLowerCase();
   final hintText = hint.trim().toLowerCase();
   if (hintText.length >= 3) return haystack.contains(hintText);
   return placeSuggestionScore(
@@ -398,7 +415,9 @@ List<String> _placeTokens(String text) {
       .toList();
 }
 
-List<PlaceSuggestion> uniquePlaceSuggestions(List<PlaceSuggestion> suggestions) {
+List<PlaceSuggestion> uniquePlaceSuggestions(
+  List<PlaceSuggestion> suggestions,
+) {
   final seen = <String>{};
   final unique = <PlaceSuggestion>[];
   for (final suggestion in suggestions) {

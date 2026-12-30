@@ -1,0 +1,25 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isActiveSuperAdmin() {
+      return request.auth != null
+        && exists(/databases/$(database)/documents/admin_users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/admin_users/$(request.auth.uid)).data.role == 'SUPER_ADMIN'
+        && get(/databases/$(database)/documents/admin_users/$(request.auth.uid)).data.status == 'ACTIVE';
+    }
+
+    match /admin_users/{uid} {
+      allow read: if request.auth != null
+        && (request.auth.uid == uid || isActiveSuperAdmin());
+      allow write: if false;
+    }
+
+    match /{collection}/{docId} {
+      allow read, write: if collection != 'admin_users' && isActiveSuperAdmin();
+    }
+
+    match /{collection}/{docId}/{document=**} {
+      allow read, write: if collection != 'admin_users' && isActiveSuperAdmin();
+    }
+  }
+}

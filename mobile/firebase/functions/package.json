@@ -1,0 +1,16 @@
+{
+  "name": "bfc-firebase-functions",
+  "description": "BFC Firebase backend for instant visitor catalog, Supabase sync, and push.",
+  "engines": {
+    "node": "20"
+  },
+  "main": "index.js",
+  "private": true,
+  "scripts": {
+    "lint": "node --check index.js"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.0.2",
+    "firebase-functions": "^6.3.0"
+  }
+}

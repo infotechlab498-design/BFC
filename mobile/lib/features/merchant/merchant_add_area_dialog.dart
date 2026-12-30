@@ -74,10 +74,7 @@ class MerchantAreaCoverageTile extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           if (area.selected)
-            TextButton(
-              onPressed: onEditRadius,
-              child: Text(radiusLabel),
-            ),
+            TextButton(onPressed: onEditRadius, child: Text(radiusLabel)),
           Checkbox(
             value: area.selected,
             activeColor: activeColor,
@@ -540,7 +537,7 @@ class _MerchantAddAreaDialogState extends State<MerchantAddAreaDialog> {
                     onChanged: _onQueryChanged,
                     decoration: InputDecoration(
                       labelText: 'Search location',
-                      hintText: 'Type a street, sector, or area',
+                      hintText: 'Type an area or paste latitude, longitude',
                       prefixIcon: const Icon(Icons.search),
                       suffixIcon: _searching
                           ? const Padding(
