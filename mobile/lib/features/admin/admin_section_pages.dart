@@ -4,6 +4,7 @@ import '../../core/theme/bfc_colors.dart';
 import '../../core/utils/formatters.dart';
 import '../../data/repositories/admin_repository.dart';
 import '../../domain/models/bfc_models.dart';
+import 'admin_alarm_control_screen.dart';
 import 'admin_json.dart';
 import 'admin_loader.dart';
 import 'admin_widgets.dart';
@@ -19,8 +20,10 @@ class AdminSectionView extends StatelessWidget {
     required this.searchController,
     required this.status,
     required this.reportType,
+    required this.merchantId,
     required this.onSearch,
     required this.onStatus,
+    required this.onMerchant,
     required this.onReportType,
     required this.onReload,
     required this.onNavigate,
@@ -34,8 +37,10 @@ class AdminSectionView extends StatelessWidget {
   final TextEditingController searchController;
   final String status;
   final String reportType;
+  final String merchantId;
   final VoidCallback onSearch;
   final ValueChanged<String> onStatus;
+  final ValueChanged<String> onMerchant;
   final ValueChanged<String> onReportType;
   final VoidCallback onReload;
   final ValueChanged<AdminSection> onNavigate;
@@ -115,6 +120,8 @@ class AdminSectionView extends StatelessWidget {
         return _audit(context);
       case AdminSection.settings:
         return _settings(context);
+      case AdminSection.orderAlarms:
+        return AdminAlarmControlScreen(repo: repo);
     }
   }
 
@@ -136,11 +143,11 @@ class AdminSectionView extends StatelessWidget {
       ],
       AdminSection.products => const [
         'Catalog listing, create/edit, categories, gallery',
-        'Activation and area-specific retail overrides',
+        'Filter by merchant and set a product-wise platform markup',
       ],
       AdminSection.priceApprovals => const [
-        'Pending supply-price submissions',
-        'Approve or reject with merchant-specific markup',
+        'Filter awaiting submissions by merchant',
+        'Approve or reject, and edit product markup',
       ],
       AdminSection.dealApprovals => const [
         'Deal details, bundle pricing, schedule, stock',
@@ -201,6 +208,11 @@ class AdminSectionView extends StatelessWidget {
       ],
       AdminSection.auditLogs => const [
         'Administrative activity, timestamps, and entity references',
+      ],
+      AdminSection.orderAlarms => const [
+        'Enable or mute kitchen order bells',
+        'Choose bell tone, looping, and ring timeout',
+        'Review merchant phone tokens and send a test ring',
       ],
     };
     return Column(
@@ -513,6 +525,60 @@ class AdminSectionView extends StatelessWidget {
     );
   }
 
+  Widget _merchantFilter() {
+    final merchants = adminRows(payload.extra['merchants']);
+    final ids = {
+      for (final merchant in merchants) adminText(merchant, ['id']),
+    };
+    final selected = merchantId.isNotEmpty && ids.contains(merchantId)
+        ? merchantId
+        : '';
+    return DropdownButtonFormField<String>(
+      initialValue: selected,
+      decoration: const InputDecoration(
+        labelText: 'Merchant',
+        border: OutlineInputBorder(),
+      ),
+      items: [
+        const DropdownMenuItem(value: '', child: Text('All merchants')),
+        for (final merchant in merchants)
+          DropdownMenuItem(
+            value: adminText(merchant, ['id']),
+            child: Text(
+              adminText(merchant, ['name', 'public_display_label'], 'Merchant'),
+            ),
+          ),
+      ],
+      onChanged: (value) => onMerchant(value ?? ''),
+    );
+  }
+
+  List<Map<String, dynamic>> _editCategories() {
+    final extra = payload.extra['categories'];
+    if (extra is List && extra.isNotEmpty) return adminRows(extra);
+    return payload.secondary;
+  }
+
+  String _markupLabel(Map<String, dynamic> row) {
+    final productMarkup = row['product_markup_percent'];
+    final effective = adminText(row, [
+      'effective_markup_percent',
+      'current_platform_markup_percent',
+      'merchant_markup_percent',
+    ]);
+    final hasProductMarkup =
+        productMarkup != null &&
+        '$productMarkup'.trim().isNotEmpty &&
+        '$productMarkup' != 'null';
+    if (effective.isEmpty) {
+      return hasProductMarkup ? 'product markup set' : 'markup not set';
+    }
+    if (hasProductMarkup) {
+      return 'product markup $effective%';
+    }
+    return 'merchant markup $effective%';
+  }
+
   Widget _products(BuildContext context) {
     return _page(
       children: [
@@ -525,6 +591,8 @@ class AdminSectionView extends StatelessWidget {
             child: const Text('Add product'),
           ),
         ),
+        const SizedBox(height: 12),
+        _merchantFilter(),
         const SizedBox(height: 12),
         Wrap(
           spacing: 8,
@@ -547,20 +615,27 @@ class AdminSectionView extends StatelessWidget {
           ),
         const SizedBox(height: 12),
         if (payload.rows.isEmpty)
-          const AdminEmptyState(
+          AdminEmptyState(
             title: 'No products found',
-            message: 'Create a catalog product to get started.',
+            message: merchantId.isEmpty
+                ? 'Create a catalog product to get started.'
+                : 'This merchant has no products in the catalog.',
           )
         else
           for (final row in payload.rows)
             AdminRecordCard(
               title: adminText(row, ['name'], 'Product'),
               subtitle:
-                  '${adminText(row, ['category_id', 'category_name'])} • ${adminPkr(row, ['base_retail_price_pkr', 'retail_price_pkr'])}',
+                  '${adminText(row, ['merchant_name'], 'Platform catalog')} • ${adminText(row, ['category_id', 'category_name'])} • ${adminPkr(row, ['merchant_price_pkr', 'base_retail_price_pkr', 'retail_price_pkr'])} • ${_markupLabel(row)}',
               status: adminBool(row, 'is_active', true) ? 'ACTIVE' : 'INACTIVE',
+              trailing: IconButton(
+                tooltip: 'Edit product',
+                onPressed: () => _editCatalogProduct(context, row),
+                icon: const Icon(Icons.edit_outlined),
+              ),
               actions: [
                 TextButton(
-                  onPressed: () => _upsertProduct(context, row),
+                  onPressed: () => _editCatalogProduct(context, row),
                   child: const Text('Edit'),
                 ),
                 TextButton(
@@ -589,23 +664,31 @@ class AdminSectionView extends StatelessWidget {
     return _page(
       statuses: const ['PENDING', 'APPROVED', 'REJECTED', 'ALL'],
       children: [
+        _merchantFilter(),
+        const SizedBox(height: 12),
         if (payload.rows.isEmpty)
-          const AdminEmptyState(
+          AdminEmptyState(
             title: 'No supply-price submissions',
-            message:
-                'Merchant price submissions awaiting review will appear here.',
+            message: merchantId.isEmpty
+                ? 'Merchant price submissions awaiting review will appear here.'
+                : 'This merchant has no product awaiting price approval in this filter.',
           )
         else
           for (final row in payload.rows)
             AdminRecordCard(
               title: adminText(row, ['product_name', 'name'], 'Product'),
               subtitle:
-                  '${adminText(row, ['merchant_name'])} • previous ${_approvalPrice(row, ['approved_supply_standard_pkr', 'approved_base_std_pkr', 'current_supply_price_pkr', 'previous_price_pkr'])} → proposed ${_approvalPrice(row, ['pending_supply_standard_pkr', 'pending_base_std_pkr', 'proposed_supply_price_pkr', 'supply_price_pkr', 'base_retail_price_pkr', 'approved_supply_standard_pkr'])} • markup ${adminText(row, ['current_platform_markup_percent', 'markup_percent', 'effective_charge_percent'], 'platform default')}%${_approvalVariants(row)}',
+                  '${adminText(row, ['merchant_name'])} • previous ${_approvalPrice(row, ['approved_supply_standard_pkr', 'approved_base_std_pkr', 'current_supply_price_pkr', 'previous_price_pkr'])} → proposed ${_approvalPrice(row, ['pending_supply_standard_pkr', 'pending_base_std_pkr', 'proposed_supply_price_pkr', 'supply_price_pkr', 'base_retail_price_pkr', 'approved_supply_standard_pkr'])} • ${_markupLabel(row)}${_approvalVariants(row)}',
               status: adminText(row, [
                 'approval_status',
                 'status',
                 'pricing_status',
               ], 'PENDING'),
+              trailing: IconButton(
+                tooltip: 'Edit product',
+                onPressed: () => _editCatalogProduct(context, row),
+                icon: const Icon(Icons.edit_outlined),
+              ),
               actions: [
                 TextButton(
                   onPressed: () => _reviewPrice(context, row, true),
@@ -1829,6 +1912,23 @@ class AdminSectionView extends StatelessWidget {
     );
   }
 
+  Future<void> _editCatalogProduct(
+    BuildContext context,
+    Map<String, dynamic> row,
+  ) async {
+    final rowMerchant = adminText(row, ['merchant_id', 'owner_merchant_id']);
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (context) => _AdminProductEditDialog(
+        row: row,
+        categories: _editCategories(),
+        repo: repo,
+        merchantId: rowMerchant.isNotEmpty ? rowMerchant : merchantId,
+      ),
+    );
+    if (saved == true) onReload();
+  }
+
   Future<void> _upsertProduct(
     BuildContext context, [
     Map<String, dynamic>? row,
@@ -3029,4 +3129,210 @@ String _approvalVariants(Map<String, dynamic> row) {
   }
   if (parts.isEmpty) return '';
   return ' • ${parts.join(', ')}';
+}
+
+class _AdminProductEditDialog extends StatefulWidget {
+  const _AdminProductEditDialog({
+    required this.row,
+    required this.categories,
+    required this.repo,
+    required this.merchantId,
+  });
+
+  final Map<String, dynamic> row;
+  final List<Map<String, dynamic>> categories;
+  final AdminRepository repo;
+  final String merchantId;
+
+  @override
+  State<_AdminProductEditDialog> createState() =>
+      _AdminProductEditDialogState();
+}
+
+class _AdminProductEditDialogState extends State<_AdminProductEditDialog> {
+  late final TextEditingController _name;
+  late final TextEditingController _description;
+  late final TextEditingController _markup;
+  late String _category;
+  String? _error;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final row = widget.row;
+    _name = TextEditingController(
+      text: adminText(row, ['name', 'product_name']),
+    );
+    _description = TextEditingController(text: adminText(row, ['description']));
+    final productMarkup = row['product_markup_percent'];
+    _markup = TextEditingController(
+      text: productMarkup == null || '$productMarkup' == 'null'
+          ? ''
+          : '$productMarkup',
+    );
+    _category = adminText(row, ['category_id'], 'PIZZA').toUpperCase();
+  }
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _description.dispose();
+    _markup.dispose();
+    super.dispose();
+  }
+
+  List<String> get _categoryIds {
+    final ids = <String>{
+      for (final category in widget.categories)
+        adminText(category, ['id']).toUpperCase(),
+      _category,
+    }..removeWhere((id) => id.isEmpty);
+    return ids.toList();
+  }
+
+  Future<void> _save() async {
+    final name = _name.text.trim();
+    final markupText = _markup.text.trim();
+    final markup = markupText.isEmpty ? null : double.tryParse(markupText);
+    if (name.length < 2) {
+      setState(() => _error = 'Enter a product name.');
+      return;
+    }
+    if (markupText.isNotEmpty &&
+        (markup == null || markup < 0 || markup > 100)) {
+      setState(() => _error = 'Product markup must be between 0 and 100.');
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      await widget.repo.updateCatalogProduct(
+        productId: adminText(widget.row, ['id', 'product_id']),
+        name: name,
+        description: _description.text.trim(),
+        categoryId: _category,
+        platformMarkupPercent: markup,
+        clearProductMarkup: markupText.isEmpty,
+        merchantId: widget.merchantId,
+      );
+      if (mounted) Navigator.pop(context, true);
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _error = '$error';
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final merchantMarkup = adminText(widget.row, [
+      'merchant_markup_percent',
+      'current_platform_markup_percent',
+    ]);
+    final merchantPrice = adminNum(widget.row, [
+      'merchant_price_pkr',
+      'pending_supply_standard_pkr',
+      'approved_supply_standard_pkr',
+      'pending_base_std_pkr',
+    ], -1);
+    return AlertDialog(
+      title: const Text('Edit product'),
+      content: SizedBox(
+        width: 420,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                adminText(widget.row, ['merchant_name'], 'Platform catalog'),
+                style: const TextStyle(color: BfcColors.mutedText),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _name,
+                decoration: const InputDecoration(
+                  labelText: 'Product name',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _description,
+                maxLines: 2,
+                decoration: const InputDecoration(
+                  labelText: 'Description',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 10),
+              DropdownButtonFormField<String>(
+                initialValue: _categoryIds.contains(_category)
+                    ? _category
+                    : _categoryIds.first,
+                decoration: const InputDecoration(
+                  labelText: 'Category',
+                  border: OutlineInputBorder(),
+                ),
+                items: [
+                  for (final category in _categoryIds)
+                    DropdownMenuItem(value: category, child: Text(category)),
+                ],
+                onChanged: (value) {
+                  if (value == null) return;
+                  setState(() => _category = value);
+                },
+              ),
+              if (merchantPrice > 0) ...[
+                const SizedBox(height: 10),
+                Text('Merchant price ${formatPkr(merchantPrice)}'),
+              ],
+              const SizedBox(height: 10),
+              TextField(
+                controller: _markup,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                decoration: const InputDecoration(
+                  labelText: 'Product platform markup %',
+                  hintText: 'Leave blank to use the merchant markup',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                merchantMarkup.isEmpty
+                    ? 'This product has no merchant markup. A product markup applies only to this product.'
+                    : 'Merchant markup is $merchantMarkup%. A product markup applies only to this product. Other products keep the merchant markup.',
+                style: const TextStyle(
+                  color: BfcColors.mutedText,
+                  fontSize: 12,
+                ),
+              ),
+              if (_error != null) ...[
+                const SizedBox(height: 8),
+                Text(_error!, style: const TextStyle(color: BfcColors.red)),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.pop(context, false),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: _saving ? null : _save,
+          child: Text(_saving ? 'Saving' : 'Save'),
+        ),
+      ],
+    );
+  }
 }

@@ -1,3 +1,5 @@
+import '../catalog/product_option_config.dart';
+
 enum UserRole { customer, merchant, rider, superAdmin }
 
 enum ProductSizeOption { half, full, standard }
@@ -363,6 +365,7 @@ class Product {
     this.variants = const [],
     this.primaryImageUrl,
     this.galleryImages = const [],
+    this.optionConfig = const ProductOptionConfig(),
   });
 
   final String id;
@@ -390,6 +393,7 @@ class Product {
   final List<ProductVariantOption> variants;
   final String? primaryImageUrl;
   final List<ProductGalleryImage> galleryImages;
+  final ProductOptionConfig optionConfig;
 
   int? get activeHalfPricePkr => isHalfActive ? halfPricePkr : null;
   int? get activeFullPricePkr => isFullActive ? fullPricePkr : null;
@@ -732,6 +736,9 @@ class MerchantProfile {
     this.acceptingOrders = true,
     this.scheduleConfigured = true,
     this.status = 'ACTIVE',
+    this.lat,
+    this.lng,
+    this.maxDeliveryRadiusKm = 8,
   });
 
   final String id;
@@ -744,6 +751,9 @@ class MerchantProfile {
   final bool acceptingOrders;
   final bool scheduleConfigured;
   final String status;
+  final double? lat;
+  final double? lng;
+  final double maxDeliveryRadiusKm;
 
   bool get isApproved => status == 'ACTIVE' && isActive;
 }
@@ -996,6 +1006,7 @@ class MerchantCatalogProduct {
     this.approvalStatus = 'APPROVED',
     this.hasPendingPriceChange = false,
     this.variants = const [],
+    this.optionConfig = const ProductOptionConfig(),
   });
 
   final String id;
@@ -1008,6 +1019,7 @@ class MerchantCatalogProduct {
   final String approvalStatus;
   final bool hasPendingPriceChange;
   final List<MerchantProductVariantDraft> variants;
+  final ProductOptionConfig optionConfig;
 }
 
 class MerchantProductVariantDraft {
@@ -1015,11 +1027,13 @@ class MerchantProductVariantDraft {
     required this.name,
     required this.pricePkr,
     this.id,
+    this.sizeMeasurement,
   });
 
   final String? id;
   final String name;
   final int pricePkr;
+  final String? sizeMeasurement;
 }
 
 class MerchantDeliveryAreaChoice {
@@ -1027,11 +1041,13 @@ class MerchantDeliveryAreaChoice {
     required this.id,
     required this.label,
     required this.selected,
+    this.radiusKm,
   });
 
   final String id;
   final String label;
   final bool selected;
+  final double? radiusKm;
 }
 
 class MerchantProductPrice {
@@ -1163,6 +1179,7 @@ enum AdminSection {
   reports,
   auditLogs,
   settings,
+  orderAlarms,
 }
 
 extension AdminSectionX on AdminSection {
@@ -1216,6 +1233,8 @@ extension AdminSectionX on AdminSection {
         return 'Audit Logs';
       case AdminSection.settings:
         return 'Settings';
+      case AdminSection.orderAlarms:
+        return 'Order Alarms';
     }
   }
 
@@ -1250,6 +1269,7 @@ extension AdminSectionX on AdminSection {
       case AdminSection.reports:
       case AdminSection.auditLogs:
       case AdminSection.settings:
+      case AdminSection.orderAlarms:
         return 'Governance';
     }
   }
@@ -1304,6 +1324,8 @@ extension AdminSectionX on AdminSection {
         return 'Administrative activity, actors, and entity references';
       case AdminSection.settings:
         return 'Application settings and support contact configuration';
+      case AdminSection.orderAlarms:
+        return 'Kitchen bell tones, ring duration, and merchant alarm tokens';
     }
   }
 

@@ -7,10 +7,12 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../core/config/app_config.dart';
+import '../../core/data/drive_database.dart';
 import '../../core/data/sheet_catalog.dart';
 import '../../core/firebase/firebase_admin_auth.dart';
 import '../../core/firebase/firebase_catalog_repository.dart';
 import '../../core/media/product_image_store.dart';
+import '../../domain/catalog/product_option_config.dart';
 import '../../domain/models/bfc_models.dart';
 import '../demo/demo_catalog.dart';
 
@@ -152,9 +154,13 @@ class BfcRepository {
           return live;
         }
       } catch (_) {
-        // Supabase schema or tables may be unavailable. Use Firebase catalog.
+        // Supabase schema or tables may be unavailable. Use the saved Drive database.
       }
     }
+    try {
+      final drive = await _fetchDriveCatalog();
+      if (drive != null) return drive;
+    } catch (_) {}
     final catalog = await FirebaseCatalogRepository().fetchCatalog();
     if (catalog != null) {
       return CatalogSnapshot(
@@ -269,6 +275,11 @@ class BfcRepository {
     );
   }
 
+  String _portionLabel(Object? raw, String fallback) {
+    final value = '${raw ?? ''}'.trim();
+    return value.isEmpty ? fallback : value;
+  }
+
   Product _mapProduct(
     Map<String, dynamic> row,
     Map<String, dynamic>? pricing, [
@@ -307,8 +318,13 @@ class BfcRepository {
           : (half != null || full != null)
           ? PricingMode.halfFull
           : PricingMode.fixed,
+      halfLabel: _portionLabel(row['half_label'], 'Half'),
+      fullLabel: _portionLabel(row['full_label'], 'Full'),
+      isHalfActive: row['is_half_active'] != false,
+      isFullActive: row['is_full_active'] != false,
       variants: variants,
       primaryImageUrl: row['image_url'] as String?,
+      optionConfig: ProductOptionConfig.fromJson(row['option_config']),
     );
   }
 
@@ -332,6 +348,10 @@ class BfcRepository {
                 id: '${row['id'] ?? ''}',
                 label: '${row['name'] ?? ''}',
                 customerPricePkr: price,
+                sizeMeasurement:
+                    '${row['size_measurement'] ?? ''}'.trim().isEmpty
+                    ? null
+                    : '${row['size_measurement']}'.trim(),
                 sortOrder: (row['sort_order'] as num?)?.toInt() ?? 0,
               ),
             );
@@ -355,6 +375,9 @@ class BfcRepository {
           id: '${item['id'] ?? name}',
           label: name,
           customerPricePkr: price,
+          sizeMeasurement: '${item['size_measurement'] ?? ''}'.trim().isEmpty
+              ? null
+              : '${item['size_measurement']}'.trim(),
           sortOrder: (item['sort_order'] as num?)?.toInt() ?? variants.length,
         ),
       );
@@ -399,6 +422,44 @@ class BfcRepository {
       variants: nextVariants,
       primaryImageUrl: imageUrl ?? product.primaryImageUrl,
       galleryImages: product.galleryImages,
+      optionConfig: product.optionConfig,
+    );
+  }
+
+  Future<CatalogSnapshot?> _fetchDriveCatalog() async {
+    final drive = DriveDatabase();
+    final products = await drive.fetchProducts();
+    if (products.isEmpty) return null;
+    final areaRows = await drive.list('areas');
+    final counts = <CategoryId, int>{};
+    for (final product in products) {
+      counts[product.categoryId] = (counts[product.categoryId] ?? 0) + 1;
+    }
+    return CatalogSnapshot(
+      categories: [
+        for (final entry in counts.entries)
+          FoodCategory(
+            id: entry.key,
+            name: entry.key.title,
+            subtitle: '',
+            visualKind: 'PIZZA_TIKKA',
+            itemCount: entry.value,
+          ),
+      ],
+      products: products,
+      offers: const [],
+      deliveryAreas: [
+        for (final row in areaRows)
+          if ('${row['id'] ?? ''}'.trim().isNotEmpty)
+            DeliveryArea(
+              id: '${row['id']}',
+              city: '${row['city'] ?? ''}',
+              name: '${row['name'] ?? ''}',
+              displayLabel: '${row['display_label'] ?? row['name'] ?? ''}',
+              centerLat: 33.6261,
+              centerLng: 73.0714,
+            ),
+      ],
     );
   }
 
@@ -455,6 +516,26 @@ class BfcRepository {
     try {
       for (final product in await SheetCatalog().fetchPublishedProducts()) {
         merged.putIfAbsent(product.id, () => product);
+      }
+    } catch (_) {}
+    try {
+      for (final product in await DriveDatabase().fetchProducts()) {
+        final existing = merged[product.id];
+        if (existing == null) {
+          merged[product.id] = product;
+          continue;
+        }
+        final driveImage = product.primaryImageUrl;
+        final missingImage =
+            existing.primaryImageUrl == null ||
+            existing.primaryImageUrl!.isEmpty;
+        if (missingImage && driveImage != null && driveImage.isNotEmpty) {
+          merged[product.id] = _productWithVariants(
+            existing,
+            existing.variants,
+            imageUrl: driveImage,
+          );
+        }
       }
     } catch (_) {}
     return merged.values.toList();
@@ -828,6 +909,8 @@ class BfcRepository {
     required List<CartItem> items,
     String? promoCode,
     String? rewardCode,
+    double? lat,
+    double? lng,
   }) async {
     if (isConfigured) {
       try {
@@ -835,8 +918,8 @@ class BfcRepository {
           'validate_checkout',
           params: {
             'p_area_id': area.id,
-            'p_lat': area.centerLat,
-            'p_lng': area.centerLng,
+            'p_lat': lat ?? area.centerLat,
+            'p_lng': lng ?? area.centerLng,
             'p_items': items.map((item) => item.toRpcPayload()).toList(),
             'p_promo_code': promoCode,
             'p_reward_code': rewardCode,
@@ -855,11 +938,21 @@ class BfcRepository {
             estimatedDeliveryLabel: map['estimated_delivery_label'] as String?,
           );
         }
-      } catch (_) {
-        // Checkout RPC is missing until the Supabase schema is applied.
+      } catch (error) {
+        if (_checkoutRpcMissing(error)) {
+          return _validateCheckoutFromFirebase(area: area, items: items);
+        }
+        rethrow;
       }
     }
     return _validateCheckoutFromFirebase(area: area, items: items);
+  }
+
+  bool _checkoutRpcMissing(Object error) {
+    final text = '$error'.toLowerCase();
+    return text.contains('could not find the function') ||
+        text.contains('pgrst202') ||
+        text.contains('schema cache');
   }
 
   Future<CheckoutValidation> _validateCheckoutFromFirebase({
@@ -924,8 +1017,8 @@ class BfcRepository {
           lat: lat,
           lng: lng,
         );
-      } catch (_) {
-        // Order RPCs are missing until the Supabase schema is applied.
+      } catch (error) {
+        if (!_checkoutRpcMissing(error)) rethrow;
       }
     }
     return _placeOrderOnFirebase(
@@ -1375,6 +1468,10 @@ class BfcRepository {
       scheduleConfigured: row['schedule_configured'] != false,
       status:
           '${row['status'] ?? (row['is_active'] == false ? 'PENDING' : 'ACTIVE')}',
+      lat: (row['lat'] as num?)?.toDouble(),
+      lng: (row['lng'] as num?)?.toDouble(),
+      maxDeliveryRadiusKm:
+          (row['max_delivery_radius_km'] as num?)?.toDouble() ?? 8,
     );
   }
 
@@ -1632,6 +1729,22 @@ class BfcRepository {
     );
   }
 
+  Future<Map<String, dynamic>> fetchMerchantAvailabilityState() async {
+    final raw = await _client.rpc('get_merchant_availability_state');
+    if (raw is Map<String, dynamic>) return raw;
+    if (raw is Map) return Map<String, dynamic>.from(raw);
+    return const {};
+  }
+
+  Future<void> saveMerchantWeeklySchedule(
+    List<Map<String, dynamic>> days,
+  ) async {
+    await _client.rpc(
+      'save_merchant_weekly_schedule',
+      params: {'p_days': days},
+    );
+  }
+
   Future<List<MerchantDeal>> fetchMerchantDeals() async {
     dynamic raw;
     try {
@@ -1779,6 +1892,9 @@ class BfcRepository {
             id: item['id'] as String?,
             name: '${item['name'] ?? ''}',
             pricePkr: (item['price_pkr'] as num?)?.toInt() ?? 0,
+            sizeMeasurement: '${item['size_measurement'] ?? ''}'.trim().isEmpty
+                ? null
+                : '${item['size_measurement']}'.trim(),
           ),
         );
       }
@@ -1794,6 +1910,7 @@ class BfcRepository {
       approvalStatus: '${row['approval_status'] ?? 'PENDING'}',
       hasPendingPriceChange: row['has_pending_price_change'] == true,
       variants: variants,
+      optionConfig: ProductOptionConfig.fromJson(row['option_config']),
     );
   }
 
@@ -1839,6 +1956,13 @@ class BfcRepository {
                 id: row['id'] as String?,
                 name: '${row['display_name'] ?? ''}',
                 pricePkr: price,
+                sizeMeasurement:
+                    '${row['pending_size_measurement'] ?? row['size_measurement'] ?? ''}'
+                        .trim()
+                        .isEmpty
+                    ? null
+                    : '${row['pending_size_measurement'] ?? row['size_measurement']}'
+                          .trim(),
               ),
             );
       }
@@ -1864,6 +1988,7 @@ class BfcRepository {
             approvalStatus: '${link['approval_status'] ?? 'PENDING'}',
             hasPendingPriceChange: link['has_pending_price_change'] == true,
             variants: variantsByProduct['${link['product_id']}'] ?? const [],
+            optionConfig: ProductOptionConfig.fromJson(link['option_config']),
           ),
     ];
   }
@@ -1903,6 +2028,7 @@ class BfcRepository {
                 id: '${row['id'] ?? ''}',
                 label: '${row['label'] ?? row['display_label'] ?? ''}',
                 selected: row['selected'] == true,
+                radiusKm: (row['radius_km'] as num?)?.toDouble(),
               ),
         ];
       }
@@ -1913,17 +2039,18 @@ class BfcRepository {
         .select('id, display_label')
         .eq('is_active', true)
         .order('sort_order');
-    final selected = <String>{};
+    final selected = <String, double?>{};
     final merchantId = await _signedInMerchantId();
     if (merchantId != null) {
       try {
         final rows = await _client
             .from('delivery_area_merchants')
-            .select('area_id')
+            .select('area_id, radius_km')
             .eq('merchant_id', merchantId)
             .eq('is_active', true);
         for (final row in rows) {
-          selected.add('${row['area_id'] ?? ''}');
+          selected['${row['area_id'] ?? ''}'] = (row['radius_km'] as num?)
+              ?.toDouble();
         }
       } catch (_) {}
     }
@@ -1932,7 +2059,8 @@ class BfcRepository {
         MerchantDeliveryAreaChoice(
           id: '${row['id'] ?? ''}',
           label: '${row['display_label'] ?? ''}',
-          selected: selected.contains('${row['id'] ?? ''}'),
+          selected: selected.containsKey('${row['id'] ?? ''}'),
+          radiusKm: selected['${row['id'] ?? ''}'],
         ),
     ];
   }
@@ -1941,6 +2069,55 @@ class BfcRepository {
     await _client.rpc(
       'merchant_set_delivery_areas',
       params: {'p_area_ids': areaIds},
+    );
+  }
+
+  Future<void> saveMerchantAreaRadius({
+    required String areaId,
+    required double radiusKm,
+  }) async {
+    await _client.rpc(
+      'merchant_set_area_radius',
+      params: {'p_area_id': areaId, 'p_radius_km': radiusKm},
+    );
+  }
+
+  Future<Map<String, dynamic>> createMerchantDeliveryArea({
+    required String name,
+    required String city,
+    required String displayLabel,
+    required double latitude,
+    required double longitude,
+    required double radiusKm,
+  }) async {
+    final raw = await _client.rpc(
+      'merchant_create_delivery_area',
+      params: {
+        'p_name': name.trim(),
+        'p_city': city.trim(),
+        'p_display_label': displayLabel.trim(),
+        'p_center_lat': latitude,
+        'p_center_lng': longitude,
+        'p_radius_km': radiusKm,
+      },
+    );
+    if (raw is Map<String, dynamic>) return raw;
+    if (raw is Map) return Map<String, dynamic>.from(raw);
+    return {'ok': true};
+  }
+
+  Future<void> updateMerchantShopCoverage({
+    required double latitude,
+    required double longitude,
+    double? radiusKm,
+  }) async {
+    await _client.rpc(
+      'merchant_update_shop_coverage',
+      params: {
+        'p_lat': latitude,
+        'p_lng': longitude,
+        'p_max_radius_km': radiusKm,
+      },
     );
   }
 

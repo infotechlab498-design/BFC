@@ -11,6 +11,8 @@ import '../../domain/models/bfc_models.dart';
 import '../../state/app_controller.dart';
 import '../../state/app_state.dart';
 import '../admin/admin_widgets.dart';
+import 'incoming_order_alarm_host.dart';
+import 'merchant_add_area_dialog.dart';
 import 'merchant_product_dialog.dart';
 
 class MerchantDashboardScreen extends ConsumerStatefulWidget {
@@ -65,7 +67,8 @@ class _MerchantDashboardScreenState
         ? 'Accepting Orders'
         : 'Kitchen Closed';
 
-    return Scaffold(
+    return IncomingOrderAlarmHost(
+      child: Scaffold(
       backgroundColor: BfcColors.background,
       body: SafeArea(
         child: Column(
@@ -342,6 +345,7 @@ class _MerchantDashboardScreenState
           ],
         ),
       ),
+    ),
     );
   }
 
@@ -668,7 +672,7 @@ class _MerchantDashboardScreenState
               ),
             ),
             FilledButton.icon(
-              onPressed: () => _createDeal(state),
+              onPressed: () => context.push('/merchant/deals/new'),
               icon: const Icon(Icons.add),
               label: const Text('New Deal'),
             ),
@@ -879,47 +883,143 @@ class _MerchantDashboardScreenState
   }
 
   Widget _areas(AppState state) {
-    if (state.merchantAreas.isEmpty) {
-      return const _EmptyRole(
-        icon: Icons.map_outlined,
-        title: 'Delivery areas unavailable',
-        body: 'Active city areas will appear here so this kitchen can choose where orders are delivered.',
-      );
-    }
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        const Text(
-          'Delivery Areas',
-          style: TextStyle(fontWeight: FontWeight.w800),
-        ),
-        const Text(
-          'Select every area this kitchen will deliver to.',
-          style: TextStyle(color: BfcColors.mutedText, fontSize: 12),
+        Row(
+          children: [
+            const Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Delivery Areas',
+                    style: TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                  Text(
+                    'Select every area this kitchen will deliver to. Each kitchen keeps its own radius, even when another kitchen covers the same area.',
+                    style: TextStyle(color: BfcColors.mutedText, fontSize: 12),
+                  ),
+                ],
+              ),
+            ),
+            FilledButton.icon(
+              onPressed: () => _addDeliveryArea(state),
+              icon: const Icon(Icons.add_location_alt_outlined),
+              label: const Text('Add area'),
+            ),
+          ],
         ),
         const SizedBox(height: 8),
-        for (final area in state.merchantAreas)
-          CheckboxListTile(
-            value: area.selected,
-            title: Text(area.label),
-            onChanged: (value) {
-              final selected = [
-                for (final item in state.merchantAreas)
-                  if (item.id == area.id ? value == true : item.selected)
-                    item.id,
-              ];
-              _run(() async {
-                await ref
-                    .read(bfcRepositoryProvider)
-                    .saveMerchantDeliveryAreas(selected);
-                ref
-                    .read(appControllerProvider.notifier)
-                    .showMessage('Delivery areas saved.');
-              });
-            },
-          ),
+        if (state.merchantAreas.isEmpty)
+          const Padding(
+            padding: EdgeInsets.only(top: 24),
+            child: Text(
+              'No delivery areas are listed yet. Add the first area this kitchen will serve.',
+              style: TextStyle(color: BfcColors.mutedText),
+            ),
+          )
+        else
+          for (final area in state.merchantAreas)
+            MerchantAreaCoverageTile(
+              area: area,
+              onEditRadius: () => _editAreaRadius(area),
+              onSelected: (selectedValue) {
+                final selected = [
+                  for (final item in state.merchantAreas)
+                    if (item.id == area.id ? selectedValue : item.selected)
+                      item.id,
+                ];
+                _run(() async {
+                  await ref
+                      .read(bfcRepositoryProvider)
+                      .saveMerchantDeliveryAreas(selected);
+                  ref
+                      .read(appControllerProvider.notifier)
+                      .showMessage('Delivery areas saved.');
+                });
+              },
+            ),
       ],
     );
+  }
+
+  Future<void> _editAreaRadius(MerchantDeliveryAreaChoice area) async {
+    final radius = await promptMerchantAreaRadius(
+      context,
+      areaLabel: area.label,
+      initialRadiusKm: area.radiusKm ?? 7,
+    );
+    if (radius == null || !mounted) return;
+    try {
+      await ref.read(bfcRepositoryProvider).saveMerchantAreaRadius(
+            areaId: area.id,
+            radiusKm: radius,
+          );
+      await ref.read(appControllerProvider.notifier).refreshMerchant();
+      if (!mounted) return;
+      ref.read(appControllerProvider.notifier).showMessage(
+            'This kitchen now delivers within ${radius.toStringAsFixed(1)} km in ${area.label}.',
+          );
+    } catch (error) {
+      if (!mounted) return;
+      ref
+          .read(appControllerProvider.notifier)
+          .showMessage(merchantAreaFriendlyError(error));
+    }
+  }
+
+  Future<void> _addDeliveryArea(AppState state) async {
+    final draft = await promptMerchantAddAreaForm(
+      context,
+      initialCity: cityFromMerchantAddress(
+        state.merchantProfile?.address ?? '',
+      ),
+      shopLatitude: state.merchantProfile?.lat,
+      shopLongitude: state.merchantProfile?.lng,
+      shopAddress: state.merchantProfile?.address ?? '',
+      initialRadiusKm: state.merchantProfile?.maxDeliveryRadiusKm ?? 7,
+    );
+    if (draft == null || !mounted) return;
+    try {
+      final repo = ref.read(bfcRepositoryProvider);
+      final created = await repo.createMerchantDeliveryArea(
+        name: draft.name,
+        city: draft.city,
+        displayLabel: draft.displayLabel,
+        latitude: draft.latitude,
+        longitude: draft.longitude,
+        radiusKm: draft.radiusKm,
+      );
+      final shopLat =
+          draft.shopLatitude ??
+          (draft.usedShopLocation ? draft.latitude : null);
+      final shopLng =
+          draft.shopLongitude ??
+          (draft.usedShopLocation ? draft.longitude : null);
+      if (shopLat != null && shopLng != null) {
+        await repo.updateMerchantShopCoverage(
+          latitude: shopLat,
+          longitude: shopLng,
+        );
+      }
+      await ref.read(appControllerProvider.notifier).refreshMerchant();
+      if (!mounted) return;
+      final reused = created['reused'] == true;
+      final id = '${created['id'] ?? ''}';
+      ref
+          .read(appControllerProvider.notifier)
+          .showMessage(
+            reused
+                ? 'This area already exists. It is now enabled for your kitchen.'
+                : 'Delivery area added${id.isEmpty ? '' : ' as $id'}.',
+          );
+    } catch (error) {
+      if (!mounted) return;
+      ref
+          .read(appControllerProvider.notifier)
+          .showMessage(merchantAreaFriendlyError(error));
+    }
   }
 
   Future<void> _editRider(AppState state, [MerchantRiderAccount? rider]) async {
@@ -1097,58 +1197,11 @@ class _MerchantDashboardScreenState
               if (variant.id != null) 'id': variant.id,
               'name': variant.name,
               'price_pkr': variant.pricePkr,
+              'size_measurement': variant.sizeMeasurement,
             },
         ],
+        'option_config': draft.optionConfig.toJson(),
       });
-    });
-  }
-
-  Future<void> _createDeal(AppState state) async {
-    if (state.merchantCatalog.isEmpty) {
-      ref
-          .read(appControllerProvider.notifier)
-          .showMessage('Add a product before creating a deal.');
-      return;
-    }
-    final form = await promptAdminForm(
-      context,
-      title: 'New Deal',
-      fields: [
-        const AdminFormField(key: 'title', label: 'Deal title'),
-        const AdminFormField(key: 'description', label: 'Short description'),
-        const AdminFormField(key: 'price_pkr', label: 'Deal price (PKR)'),
-        AdminFormField(
-          key: 'product_id',
-          label:
-              'Product id (${state.merchantCatalog.map((item) => '${item.id}=${item.title}').join(', ')})',
-          initial: state.merchantCatalog.first.id,
-        ),
-        AdminFormField(
-          key: 'area_id',
-          label: state.merchantAreas.isEmpty
-              ? 'Delivery area id'
-              : 'Delivery area id (${state.merchantAreas.map((area) => '${area.id}=${area.label}').join(', ')})',
-          initial:
-              state.merchantAreas
-                  .where((area) => area.selected)
-                  .map((area) => area.id)
-                  .followedBy(state.merchantAreas.map((area) => area.id))
-                  .firstOrNull ??
-              '',
-        ),
-      ],
-    );
-    if (form == null) return;
-    await _run(() async {
-      await ref
-          .read(bfcRepositoryProvider)
-          .createMerchantDeal(
-            title: form['title'] ?? '',
-            description: form['description'] ?? '',
-            pricePkr: int.tryParse(form['price_pkr'] ?? '') ?? 0,
-            productId: form['product_id'] ?? '',
-            areaId: form['area_id'] ?? '',
-          );
     });
   }
 
