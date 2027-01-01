@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../core/location/device_location.dart';
 import '../../core/location/place_search.dart';
 import '../../core/theme/bfc_colors.dart';
+import '../../core/theme/bfc_responsive.dart';
 import '../../domain/models/bfc_models.dart';
 
 const merchantAreaRadiusMinKm = 0.5;
@@ -74,10 +75,7 @@ class MerchantAreaCoverageTile extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           if (area.selected)
-            TextButton(
-              onPressed: onEditRadius,
-              child: Text(radiusLabel),
-            ),
+            TextButton(onPressed: onEditRadius, child: Text(radiusLabel)),
           Checkbox(
             value: area.selected,
             activeColor: activeColor,
@@ -349,7 +347,11 @@ class _MerchantAddAreaDialogState extends State<MerchantAddAreaDialog> {
 
   Future<void> _runSearch(String value) async {
     try {
-      final results = await _search.suggest(value, city: _city.text);
+      final results = await _search.suggest(
+        value,
+        city: _city.text,
+        hint: _name.text,
+      );
       if (!mounted || _locationQuery.text.trim() != value.trim()) return;
       setState(() {
         _suggestions = results;
@@ -361,7 +363,7 @@ class _MerchantAddAreaDialogState extends State<MerchantAddAreaDialog> {
       setState(() {
         _searching = false;
         _suggestions = const [];
-        _error = '$error'.replaceFirst('Bad state: ', '');
+        _error = friendlyPlaceSearchError(error);
       });
     }
   }
@@ -431,7 +433,7 @@ class _MerchantAddAreaDialogState extends State<MerchantAddAreaDialog> {
       title: const Text('Add delivery area'),
       insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
       content: SizedBox(
-        width: 460,
+        width: BfcResponsive.clampDialogWidth(context, 460),
         child: ConstrainedBox(
           constraints: BoxConstraints(maxHeight: maxHeight),
           child: SingleChildScrollView(
@@ -693,7 +695,7 @@ class _MerchantAreaRadiusDialogState extends State<_MerchantAreaRadiusDialog> {
     return AlertDialog(
       title: const Text('Kitchen delivery radius'),
       content: SizedBox(
-        width: 420,
+        width: BfcResponsive.clampDialogWidth(context, 420),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,

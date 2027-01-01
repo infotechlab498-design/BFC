@@ -3,6 +3,8 @@ package com.aistudio.bfc
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import androidx.core.content.FileProvider
+import java.io.File
 import com.google.android.gms.common.api.ResolvableApiException
 import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationServices
@@ -30,10 +32,17 @@ class MainActivity : FlutterActivity() {
             }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, paymentChannelName)
             .setMethodCallHandler { call, result ->
-                if (call.method == "launchProvider") {
-                    launchPaymentProvider(call.argument<String>("providerId"), result)
-                } else {
-                    result.notImplemented()
+                when (call.method) {
+                    "launchProvider" -> launchPaymentProvider(
+                        call.argument<String>("providerId"),
+                        result,
+                    )
+                    "sharePaymentProof" -> sharePaymentProof(
+                        call.argument<String>("message"),
+                        call.argument<String>("imagePath"),
+                        result,
+                    )
+                    else -> result.notImplemented()
                 }
             }
     }
@@ -59,13 +68,8 @@ class MainActivity : FlutterActivity() {
             else -> normalized
         }
         for (packageName in packageNames) {
-            val launchIntent = Intent(Intent.ACTION_MAIN).apply {
-                addCategory(Intent.CATEGORY_LAUNCHER)
-                setPackage(packageName)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            val resolved = packageManager.resolveActivity(launchIntent, 0)
-            if (resolved == null) continue
+            val launchIntent = packageManager.getLaunchIntentForPackage(packageName) ?: continue
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             try {
                 startActivity(launchIntent)
                 result.success(mapOf("status" to "launched", "providerTitle" to title))
@@ -85,6 +89,46 @@ class MainActivity : FlutterActivity() {
             }
         }
         result.success(mapOf("status" to "manual", "providerTitle" to title))
+    }
+
+    private fun sharePaymentProof(
+        message: String?,
+        imagePath: String?,
+        result: MethodChannel.Result,
+    ) {
+        val text = message?.trim().orEmpty()
+        val path = imagePath?.trim().orEmpty()
+        if (text.isEmpty() || path.isEmpty()) {
+            result.success(false)
+            return
+        }
+        val file = File(path)
+        if (!file.exists()) {
+            result.success(false)
+            return
+        }
+        val uri = FileProvider.getUriForFile(
+            this,
+            "$packageName.bfc.fileprovider",
+            file,
+        )
+        for (pkg in listOf("com.whatsapp", "com.whatsapp.w4b")) {
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "image/*"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_TEXT, text)
+                setPackage(pkg)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            try {
+                startActivity(send)
+                result.success(true)
+                return
+            } catch (_: Exception) {
+            }
+        }
+        result.success(false)
     }
 
     private fun promptEnableLocation(result: MethodChannel.Result) {

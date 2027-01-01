@@ -5,10 +5,12 @@ import 'package:go_router/go_router.dart';
 import '../../core/theme/bfc_colors.dart';
 import '../../core/theme/bfc_responsive.dart';
 import '../../core/utils/formatters.dart';
+import '../../core/widgets/bfc_adaptive.dart';
 import '../../core/widgets/bfc_common_components.dart';
 import '../../core/widgets/food_image.dart';
 import '../../domain/models/bfc_models.dart';
 import '../../state/app_controller.dart';
+import '../../state/app_state.dart';
 
 class CartScreen extends ConsumerWidget {
   const CartScreen({super.key});
@@ -16,7 +18,7 @@ class CartScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final state = ref.watch(appControllerProvider);
-    final resp = BfcResponsive.of(MediaQuery.sizeOf(context).width);
+    final resp = BfcResponsive.fromContext(context);
     final remaining = (1500 - state.cartSubtotal).clamp(0, 1500);
     final progress = (state.cartSubtotal / 1500).clamp(0.0, 1.0);
 
@@ -83,244 +85,20 @@ class CartScreen extends ConsumerWidget {
             )
           else ...[
             Expanded(
-              child: ListView(
-                padding: EdgeInsets.all(resp.horizontalPadding),
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: remaining == 0
-                          ? BfcColors.successSoft
-                          : BfcColors.white,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: remaining == 0
-                            ? BfcColors.success.withValues(alpha: 0.25)
-                            : BfcColors.border,
-                      ),
-                    ),
-                    child: Column(
-                      children: [
-                        Row(
-                          children: [
-                            Icon(
-                              Icons.local_shipping,
-                              size: 18,
-                              color: remaining == 0
-                                  ? BfcColors.success
-                                  : BfcColors.red,
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                remaining == 0
-                                    ? 'You unlocked FREE delivery!'
-                                    : 'Add ${formatPkr(remaining)} more for FREE delivery',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.w700,
-                                  color: remaining == 0
-                                      ? BfcColors.success
-                                      : BfcColors.charcoal,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 6),
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(999),
-                          child: LinearProgressIndicator(
-                            value: progress,
-                            minHeight: 6,
-                            color: remaining == 0
-                                ? BfcColors.success
-                                : BfcColors.red,
-                            backgroundColor: BfcColors.border,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  for (final item in state.cartItems) ...[
-                    Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: BfcColors.white,
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(
-                          color: BfcColors.border.withValues(alpha: 0.8),
-                        ),
-                      ),
-                      child: Row(
+              child: BfcPageConstraint(
+                child: ListView(
+                        padding: EdgeInsets.all(resp.horizontalPadding),
                         children: [
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(14),
-                            child: SizedBox(
-                              width: 72,
-                              height: 72,
-                              child: FoodImage(visualKind: item.visualKind),
-                            ),
+                          ..._cartItems(
+                            context,
+                            ref,
+                            state,
+                            remaining,
+                            progress,
                           ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    Expanded(
-                                      child: Text(
-                                        item.name,
-                                        maxLines: 2,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .titleMedium,
-                                      ),
-                                    ),
-                                    IconButton(
-                                      onPressed: () => ref
-                                          .read(appControllerProvider.notifier)
-                                          .removeCartItem(item.key),
-                                      icon: const Icon(
-                                        Icons.close,
-                                        size: 18,
-                                        color: BfcColors.mutedText,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                Text(
-                                  item.isOfferBundle
-                                      ? 'Special Offer Bundle'
-                                      : item.isMerchantDeal
-                                      ? 'BFC Deal • ${formatPkr(item.unitPricePkr)}'
-                                      : '${item.variantLabel ?? item.size.label} • ${formatPkr(item.unitPricePkr)}',
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    color:
-                                        item.isOfferBundle ||
-                                            item.isMerchantDeal
-                                        ? BfcColors.orange
-                                        : BfcColors.mutedText,
-                                  ),
-                                ),
-                                const SizedBox(height: 6),
-                                Row(
-                                  children: [
-                                    BfcQuantityStepper(
-                                      quantity: item.quantity,
-                                      compact: true,
-                                      onDecrement: () => ref
-                                          .read(appControllerProvider.notifier)
-                                          .updateCartQuantity(
-                                            item.key,
-                                            item.quantity - 1,
-                                          ),
-                                      onIncrement: () => ref
-                                          .read(appControllerProvider.notifier)
-                                          .updateCartQuantity(
-                                            item.key,
-                                            item.quantity + 1,
-                                          ),
-                                    ),
-                                    const Spacer(),
-                                    Text(
-                                      formatPkr(item.lineTotalPkr),
-                                      style: const TextStyle(
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ],
-                            ),
-                          ),
+                          _cartSummary(context, state),
                         ],
                       ),
-                    ),
-                    const SizedBox(height: 10),
-                  ],
-                  Container(
-                    padding: const EdgeInsets.all(16),
-                    decoration: BoxDecoration(
-                      color: BfcColors.white,
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: BfcColors.border),
-                    ),
-                    child: Column(
-                      children: [
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: Text(
-                            'Order Summary',
-                            style: Theme.of(context).textTheme.titleLarge,
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        _totalRow('Subtotal', formatPkr(state.cartSubtotal)),
-                        _totalRow(
-                          'Delivery Fee',
-                          state.deliveryFee == 0
-                              ? 'FREE'
-                              : formatPkr(state.deliveryFee),
-                          valueColor: state.deliveryFee == 0
-                              ? BfcColors.success
-                              : BfcColors.charcoal,
-                        ),
-                        const Divider(),
-                        Row(
-                          children: [
-                            Text(
-                              'Total',
-                              style: Theme.of(context).textTheme.headlineSmall,
-                            ),
-                            const Spacer(),
-                            Text(
-                              formatPkr(state.cartTotal),
-                              style: Theme.of(context).textTheme.headlineMedium
-                                  ?.copyWith(
-                                    color: BfcColors.red,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                            ),
-                          ],
-                        ),
-                        if (state.account == null) ...[
-                          const SizedBox(height: 10),
-                          Container(
-                            width: double.infinity,
-                            padding: const EdgeInsets.all(10),
-                            decoration: BoxDecoration(
-                              color: BfcColors.redSoft,
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            child: const Row(
-                              children: [
-                                Icon(
-                                  Icons.local_offer,
-                                  size: 16,
-                                  color: BfcColors.red,
-                                ),
-                                SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(
-                                    'Next step: Quick Sign In or Sign Up required only when placing your order.',
-                                    style: TextStyle(
-                                      color: BfcColors.redDark,
-                                      fontSize: 11,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ],
               ),
             ),
             Material(
@@ -350,6 +128,221 @@ class CartScreen extends ConsumerWidget {
                     },
                   ),
                 ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  List<Widget> _cartItems(
+    BuildContext context,
+    WidgetRef ref,
+    AppState state,
+    num remaining,
+    double progress,
+  ) {
+    return [
+      Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: remaining == 0 ? BfcColors.successSoft : BfcColors.white,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: remaining == 0
+                ? BfcColors.success.withValues(alpha: 0.25)
+                : BfcColors.border,
+          ),
+        ),
+        child: Column(
+          children: [
+            Row(
+              children: [
+                Icon(
+                  Icons.local_shipping,
+                  size: 18,
+                  color: remaining == 0 ? BfcColors.success : BfcColors.red,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    remaining == 0
+                        ? 'You unlocked FREE delivery!'
+                        : 'Add ${formatPkr(remaining)} more for FREE delivery',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w700,
+                      color: remaining == 0
+                          ? BfcColors.success
+                          : BfcColors.charcoal,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(999),
+              child: LinearProgressIndicator(
+                value: progress,
+                minHeight: 6,
+                color: remaining == 0 ? BfcColors.success : BfcColors.red,
+                backgroundColor: BfcColors.border,
+              ),
+            ),
+          ],
+        ),
+      ),
+      const SizedBox(height: 10),
+      for (final item in state.cartItems) ...[
+        Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: BfcColors.white,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: BfcColors.border.withValues(alpha: 0.8)),
+          ),
+          child: Row(
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(14),
+                child: SizedBox(
+                  width: 72,
+                  height: 72,
+                  child: FoodImage(visualKind: item.visualKind),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            item.name,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                        ),
+                        IconButton(
+                          onPressed: () => ref
+                              .read(appControllerProvider.notifier)
+                              .removeCartItem(item.key),
+                          icon: const Icon(
+                            Icons.close,
+                            size: 18,
+                            color: BfcColors.mutedText,
+                          ),
+                        ),
+                      ],
+                    ),
+                    Text(
+                      item.isOfferBundle
+                          ? 'Special Offer Bundle'
+                          : item.isMerchantDeal
+                          ? 'BFC Deal • ${formatPkr(item.unitPricePkr)}'
+                          : '${item.variantLabel ?? item.size.label} • ${formatPkr(item.unitPricePkr)}',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: item.isOfferBundle || item.isMerchantDeal
+                            ? BfcColors.orange
+                            : BfcColors.mutedText,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        BfcQuantityStepper(
+                          quantity: item.quantity,
+                          compact: true,
+                          onDecrement: () => ref
+                              .read(appControllerProvider.notifier)
+                              .updateCartQuantity(item.key, item.quantity - 1),
+                          onIncrement: () => ref
+                              .read(appControllerProvider.notifier)
+                              .updateCartQuantity(item.key, item.quantity + 1),
+                        ),
+                        const Spacer(),
+                        Text(
+                          formatPkr(item.lineTotalPkr),
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
+      ],
+    ];
+  }
+
+  Widget _cartSummary(BuildContext context, AppState state) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: BfcColors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: BfcColors.border),
+      ),
+      child: Column(
+        children: [
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Text(
+              'Order Summary',
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
+          ),
+          const SizedBox(height: 10),
+          _totalRow('Subtotal', formatPkr(state.cartSubtotal)),
+          _totalRow(
+            'Delivery Fee',
+            state.deliveryFee == 0 ? 'FREE' : formatPkr(state.deliveryFee),
+            valueColor: state.deliveryFee == 0
+                ? BfcColors.success
+                : BfcColors.charcoal,
+          ),
+          const Divider(),
+          Row(
+            children: [
+              Text('Total', style: Theme.of(context).textTheme.headlineSmall),
+              const Spacer(),
+              Text(
+                formatPkr(state.cartTotal),
+                style: Theme.of(context).textTheme.headlineMedium?.copyWith(
+                  color: BfcColors.red,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
+          if (state.account == null) ...[
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: BfcColors.redSoft,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Row(
+                children: [
+                  Icon(Icons.local_offer, size: 16, color: BfcColors.red),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Next step: Quick Sign In or Sign Up required only when placing your order.',
+                      style: TextStyle(color: BfcColors.redDark, fontSize: 11),
+                    ),
+                  ),
+                ],
               ),
             ),
           ],

@@ -28,6 +28,8 @@ class AppState {
     this.authNotice,
     this.pendingCheckoutAfterAuth = false,
     this.placingOrder = false,
+    this.checkoutRestriction,
+    this.supportWhatsAppNumber,
     this.selectedPaymentMethod = 'PREPAID',
     this.appliedRewardCode,
     this.deliveryInstructions = '',
@@ -90,6 +92,8 @@ class AppState {
   final String? authNotice;
   final bool pendingCheckoutAfterAuth;
   final bool placingOrder;
+  final String? checkoutRestriction;
+  final String? supportWhatsAppNumber;
   final String selectedPaymentMethod;
   final String? appliedRewardCode;
   final String deliveryInstructions;
@@ -158,12 +162,20 @@ class AppState {
   int get activeOrdersCount => orders.where((item) => item.isActive).length;
 
   DeliveryArea? get selectedArea {
+    final areas = [
+      for (final area in deliveryAreas)
+        if (area.id != 'area_satellite' || deliveryAreas.length == 1) area,
+    ];
+    final usable = areas.isEmpty ? deliveryAreas : areas;
+    if (usable.length == 1 && usable.first.id == 'area_satellite' && isLive) {
+      return null;
+    }
     final lat = deliveryLat;
     final lng = deliveryLng;
-    if (lat != null && lng != null && deliveryAreas.isNotEmpty) {
-      return nearestDeliveryArea(deliveryAreas, lat, lng);
+    if (lat != null && lng != null && usable.isNotEmpty) {
+      return nearestDeliveryArea(usable, lat, lng);
     }
-    for (final area in deliveryAreas) {
+    for (final area in usable) {
       if (area.displayLabel == selectedLocation) return area;
     }
     return null;
@@ -206,6 +218,9 @@ class AppState {
     bool clearAuthFeedback = false,
     bool? pendingCheckoutAfterAuth,
     bool? placingOrder,
+    String? checkoutRestriction,
+    bool clearCheckoutRestriction = false,
+    String? supportWhatsAppNumber,
     String? selectedPaymentMethod,
     String? appliedRewardCode,
     String? deliveryInstructions,
@@ -275,6 +290,11 @@ class AppState {
       pendingCheckoutAfterAuth:
           pendingCheckoutAfterAuth ?? this.pendingCheckoutAfterAuth,
       placingOrder: placingOrder ?? this.placingOrder,
+      checkoutRestriction: clearCheckoutRestriction
+          ? null
+          : (checkoutRestriction ?? this.checkoutRestriction),
+      supportWhatsAppNumber:
+          supportWhatsAppNumber ?? this.supportWhatsAppNumber,
       selectedPaymentMethod:
           selectedPaymentMethod ?? this.selectedPaymentMethod,
       appliedRewardCode: appliedRewardCode ?? this.appliedRewardCode,

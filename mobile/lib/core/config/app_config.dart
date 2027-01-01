@@ -41,6 +41,10 @@ class AppConfig {
   static String _firebaseVapidKey = const String.fromEnvironment(
     'FIREBASE_VAPID_KEY',
   );
+  static String _apiBaseUrl = const String.fromEnvironment(
+    'BFC_API_URL',
+    defaultValue: 'http://localhost:5088',
+  );
 
   /// Live merchant-ops RPCs and tables exist only after
   /// `20261228240000_merchant_ops.sql` is applied. Calling them earlier
@@ -58,6 +62,7 @@ class AppConfig {
   static String get googleDriveDatabaseUrl => _googleDriveDatabaseUrl;
   static String get productsSheetCsvUrl => _productsSheetCsvUrl;
   static String get firebaseVapidKey => _firebaseVapidKey;
+  static String get apiBaseUrl => _apiBaseUrl;
   static bool get merchantOpsSqlApplied => _merchantOpsSqlApplied;
 
   static bool get hasCloudinaryUpload =>
@@ -116,6 +121,10 @@ class AppConfig {
         _firebaseVapidKey,
         decoded['FIREBASE_VAPID_KEY'],
       );
+      _apiBaseUrl = _firstNonEmpty(_apiBaseUrl, decoded['BFC_API_URL']);
+      if (_apiBaseUrl.trim().isEmpty) {
+        _apiBaseUrl = 'http://localhost:5088';
+      }
       if (!_merchantOpsSqlApplied) {
         final flag = '${decoded['MERCHANT_OPS_SQL'] ?? ''}'
             .trim()

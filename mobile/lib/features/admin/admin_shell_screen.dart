@@ -1,11 +1,16 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../core/alarm/notification_bell_service.dart';
+import '../../core/errors/user_facing_error.dart';
 import '../../core/theme/bfc_colors.dart';
 import '../../domain/models/bfc_models.dart';
 import '../../state/app_controller.dart';
+import 'admin_json.dart';
 import 'admin_loader.dart';
 import 'admin_section_pages.dart';
 import 'admin_widgets.dart';
@@ -19,7 +24,8 @@ class AdminShellScreen extends ConsumerStatefulWidget {
   ConsumerState<AdminShellScreen> createState() => _AdminShellScreenState();
 }
 
-class _AdminShellScreenState extends ConsumerState<AdminShellScreen> {
+class _AdminShellScreenState extends ConsumerState<AdminShellScreen>
+    with WidgetsBindingObserver {
   static const _sectionKey = 'bfc_admin_section';
   late AdminSection _section;
   final _scaffoldKey = GlobalKey<ScaffoldState>();
@@ -34,12 +40,29 @@ class _AdminShellScreenState extends ConsumerState<AdminShellScreen> {
   AdminSectionPayload _payload = const AdminSectionPayload();
   int _unreadNotifications = 0;
   int _loadEpoch = 0;
+  Timer? _notificationPoll;
+  bool _notificationsSeeded = false;
+  bool _notificationPollInFlight = false;
+  DateTime? _notificationBackoffUntil;
+  final Set<String> _knownNotificationIds = {};
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _section = AdminSectionX.parse(widget.initialSection);
     Future.microtask(_bootstrapSection);
+    Future.microtask(_pollNotifications);
+    _notificationPoll = Timer.periodic(const Duration(seconds: 5), (_) {
+      unawaited(_pollNotifications());
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_pollNotifications());
+    }
   }
 
   Future<void> _bootstrapSection() async {
@@ -91,8 +114,67 @@ class _AdminShellScreenState extends ConsumerState<AdminShellScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _notificationPoll?.cancel();
+    unawaited(NotificationBellService.instance.stop());
     _search.dispose();
     super.dispose();
+  }
+
+  Future<void> _pollNotifications() async {
+    final repo = ref.read(adminRepositoryProvider);
+    if (!repo.canLoadLive || !mounted || _notificationPollInFlight) return;
+    final backoffUntil = _notificationBackoffUntil;
+    if (backoffUntil != null && DateTime.now().isBefore(backoffUntil)) return;
+    _notificationPollInFlight = true;
+    try {
+      final center = await repo.notificationCenter(limit: 20);
+      if (!mounted) return;
+      final unread = adminNum(center, ['unread_count']).toInt();
+      final items = center['items'];
+      final rows = items is List ? items : const [];
+      final ids = <String>{
+        for (final item in rows)
+          if (item is Map) '${item['id'] ?? ''}',
+      }..removeWhere((id) => id.isEmpty);
+      if (!_notificationsSeeded) {
+        _knownNotificationIds
+          ..clear()
+          ..addAll(ids);
+        _notificationsSeeded = true;
+        setState(() => _unreadNotifications = unread);
+        return;
+      }
+      Map? newest;
+      for (final item in rows) {
+        if (item is! Map) continue;
+        final id = '${item['id'] ?? ''}';
+        if (id.isEmpty || _knownNotificationIds.contains(id)) continue;
+        if (item['is_read'] == true) continue;
+        newest ??= item;
+        break;
+      }
+      _knownNotificationIds.addAll(ids);
+      setState(() => _unreadNotifications = unread);
+      if (newest == null) return;
+      final title = '${newest['title'] ?? 'New notification'}';
+      final body = '${newest['body'] ?? ''}';
+      final urgent =
+          '${newest['priority'] ?? ''}'.toUpperCase() == 'URGENT' ||
+          '${newest['type'] ?? ''}'.toUpperCase() == 'NEW_ORDER';
+      unawaited(NotificationBellService.instance.ring(urgent: urgent));
+      if (!mounted) return;
+      showAdminSnack(context, '$title${body.isEmpty ? '' : ' • $body'}');
+    } catch (error) {
+      final text = '$error'.toLowerCase();
+      if (text.contains('too many requests') || text.contains('429')) {
+        _notificationBackoffUntil = DateTime.now().add(
+          const Duration(seconds: 20),
+        );
+      }
+    } finally {
+      _notificationPollInFlight = false;
+    }
   }
 
   ({String start, String end}) _range() {
@@ -155,7 +237,7 @@ class _AdminShellScreenState extends ConsumerState<AdminShellScreen> {
       var unread = _unreadNotifications;
       try {
         final center = await repo.notificationCenter(limit: 20);
-        unread = (center['unread_count'] as num?)?.toInt() ?? 0;
+        unread = adminNum(center, ['unread_count']).toInt();
       } catch (_) {}
       if (!mounted || epoch != _loadEpoch) return;
       setState(() {
@@ -167,7 +249,8 @@ class _AdminShellScreenState extends ConsumerState<AdminShellScreen> {
       if (mounted && epoch == _loadEpoch) {
         setState(() {
           _adminDataLive = false;
-          _error = 'Live marketplace data could not be loaded: $error';
+          _error =
+              'Live marketplace data could not be loaded: ${userFacingError(error)}';
           _payload = const AdminSectionPayload();
         });
       }
@@ -207,46 +290,52 @@ class _AdminShellScreenState extends ConsumerState<AdminShellScreen> {
           selected: _section,
           onSelect: _selectSection,
         );
-        return Scaffold(
-          key: _scaffoldKey,
-          backgroundColor: BfcColors.background,
-          drawer: wide ? null : Drawer(child: sidebar),
-          body: Row(
-            children: [
-              if (wide) SizedBox(width: 280, child: sidebar),
-              Expanded(
-                child: LayoutBuilder(
-                  builder: (context, pane) {
-                    if (pane.maxWidth < 8 || pane.maxHeight < 8) {
-                      return const SizedBox.shrink();
-                    }
-                    return Column(
-                      children: [
-                        _AdminTopBar(
-                          title: _section.title,
-                          subtitle: _section.subtitle,
-                          live: live,
-                          configured: configured,
-                          firebaseFallback: repo.usedFirebaseFallback,
-                          unread: _unreadNotifications,
-                          showMenu: !wide,
-                          onMenu: () => _scaffoldKey.currentState?.openDrawer(),
-                          onRefresh: _refresh,
-                          onNotifications: _openNotifications,
-                          onLogout: () async {
-                            await ref
-                                .read(appControllerProvider.notifier)
-                                .logout();
-                            if (context.mounted) context.go('/home');
-                          },
-                        ),
-                        Expanded(child: _content(live)),
-                      ],
-                    );
-                  },
+        return Listener(
+          onPointerDown: (_) {
+            unawaited(NotificationBellService.instance.unlock());
+          },
+          child: Scaffold(
+            key: _scaffoldKey,
+            backgroundColor: BfcColors.background,
+            drawer: wide ? null : Drawer(child: sidebar),
+            body: Row(
+              children: [
+                if (wide) SizedBox(width: 280, child: sidebar),
+                Expanded(
+                  child: LayoutBuilder(
+                    builder: (context, pane) {
+                      if (pane.maxWidth < 8 || pane.maxHeight < 8) {
+                        return const SizedBox.shrink();
+                      }
+                      return Column(
+                        children: [
+                          _AdminTopBar(
+                            title: _section.title,
+                            subtitle: _section.subtitle,
+                            live: live,
+                            configured: configured,
+                            firebaseFallback: repo.usedFirebaseFallback,
+                            unread: _unreadNotifications,
+                            showMenu: !wide,
+                            onMenu: () =>
+                                _scaffoldKey.currentState?.openDrawer(),
+                            onRefresh: _refresh,
+                            onNotifications: _openNotifications,
+                            onLogout: () async {
+                              await ref
+                                  .read(appControllerProvider.notifier)
+                                  .logout();
+                              if (context.mounted) context.go('/home');
+                            },
+                          ),
+                          Expanded(child: _content(live)),
+                        ],
+                      );
+                    },
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         );
       },
@@ -304,9 +393,13 @@ class _AdminShellScreenState extends ConsumerState<AdminShellScreen> {
       return;
     }
     try {
+      unawaited(NotificationBellService.instance.stop());
       final center = await repo.notificationCenter();
       final items = center['items'];
       if (!mounted) return;
+      setState(() {
+        _unreadNotifications = adminNum(center, ['unread_count']).toInt();
+      });
       await showDialog<void>(
         context: context,
         builder: (context) => AlertDialog(
@@ -347,7 +440,7 @@ class _AdminShellScreenState extends ConsumerState<AdminShellScreen> {
         ),
       );
     } catch (error) {
-      if (mounted) showAdminSnack(context, '$error');
+      if (mounted) showAdminSnack(context, userFacingError(error));
     }
   }
 }

@@ -1,15 +1,14 @@
 import 'dart:typed_data';
 
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart' as firebase_auth;
-import 'package:firebase_core/firebase_core.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../core/config/app_config.dart';
 import '../../core/data/drive_database.dart';
 import '../../core/data/sheet_catalog.dart';
-import '../../core/firebase/firebase_admin_auth.dart';
+import '../../core/network/bfc_api_client.dart';
+import '../../core/network/order_safety.dart';
+import '../../core/payments/checkout_payment_accounts.dart';
 import '../../core/firebase/firebase_catalog_repository.dart';
 import '../../core/media/product_image_store.dart';
 import '../../domain/catalog/product_option_config.dart';
@@ -83,20 +82,6 @@ class BfcRepository {
 
   final Set<String> _missingRpcs = <String>{};
 
-  static const _opsRpcNames = <String>{
-    'get_public_product_variants',
-    'catalog_read_sheet_rows',
-    'merchant_list_my_catalog_products',
-    'merchant_list_my_riders',
-    'merchant_create_rider',
-    'merchant_update_rider',
-    'merchant_set_rider_status',
-    'merchant_remove_rider',
-    'merchant_upsert_catalog_product',
-    'merchant_set_catalog_product_active',
-    'merchant_set_deal_area',
-  };
-
   bool _isMissingRpc(Object error) {
     final text = error.toString().toLowerCase();
     return text.contains('pgrst202') ||
@@ -108,13 +93,9 @@ class BfcRepository {
     String name, [
     Map<String, dynamic>? params,
   ]) async {
-    if (_opsRpcNames.contains(name) && !AppConfig.merchantOpsSqlApplied) {
-      _missingRpcs.add(name);
-      return null;
-    }
     if (_missingRpcs.contains(name)) return null;
     try {
-      return await _client.rpc(name, params: params);
+      return await _liveRpc(name, params);
     } catch (error) {
       if (_isMissingRpc(error)) {
         _missingRpcs.add(name);
@@ -122,6 +103,31 @@ class BfcRepository {
       }
       rethrow;
     }
+  }
+
+  Future<dynamic> _liveRpc(String name, [Map<String, dynamic>? params]) async {
+    if (BfcApiClient.instance.isEnabled &&
+        _clientOrNull?.auth.currentSession != null) {
+      final result = await BfcApiClient.instance.request(
+        'POST',
+        '/api/rpc',
+        body: {'name': name, 'params': params ?? const <String, dynamic>{}},
+      );
+      if (result.ok) return result.data;
+      if (result.rateLimited) {
+        throw StateError(
+          result.message.trim().isEmpty
+              ? 'Too many requests. Wait a few seconds and try again.'
+              : result.message,
+        );
+      }
+      if (result.statusCode == 401 ||
+          result.statusCode == 403 ||
+          result.statusCode == 400) {
+        throw StateError(result.message);
+      }
+    }
+    return _client.rpc(name, params: params);
   }
 
   Future<String?> _signedInMerchantId() async {
@@ -147,6 +153,10 @@ class BfcRepository {
   }
 
   Future<CatalogSnapshot> fetchLiveCatalog({String? areaId}) async {
+    try {
+      final apiCatalog = await _fetchCatalogFromApi(areaId: areaId);
+      if (apiCatalog != null) return apiCatalog;
+    } catch (_) {}
     if (isConfigured) {
       try {
         final live = await _fetchLiveCatalogFromSupabase(areaId: areaId);
@@ -170,7 +180,88 @@ class BfcRepository {
         deliveryAreas: catalog.deliveryAreas,
       );
     }
-    throw StateError('Catalog is unavailable from Supabase and Firebase.');
+    return demoCatalog();
+  }
+
+  List<Map<String, dynamic>> _rowsFrom(dynamic raw) {
+    if (raw is! List) return const [];
+    return [
+      for (final row in raw)
+        if (row is Map) Map<String, dynamic>.from(row),
+    ];
+  }
+
+  Future<CatalogSnapshot?> _fetchCatalogFromApi({String? areaId}) async {
+    final query = areaId == null || areaId.isEmpty
+        ? '/api/catalog'
+        : '/api/catalog?areaId=${Uri.encodeQueryComponent(areaId)}';
+    final raw = await BfcApiClient.instance.getJson(query);
+    if (raw is! Map) return null;
+    final products = _visibleAreaProducts(
+      _rowsFrom(raw['products']),
+      areaId: areaId,
+      pricingRows: _rowsFrom(raw['area_pricing_rows']),
+      areaPricingLive: '${raw['area_pricing'] ?? ''}' == 'live',
+    );
+    final categories = _rowsFrom(raw['categories']);
+    if (products.isEmpty && categories.isEmpty) return null;
+    final offers = _rowsFrom(raw['offers']);
+    final areas = _rowsFrom(raw['delivery_areas'] ?? raw['deliveryAreas']);
+    final variantsByProduct = _groupVariants(_rowsFrom(raw['variants']));
+    return CatalogSnapshot(
+      categories: [
+        for (final row in categories)
+          FoodCategory(
+            id: CategoryIdX.parse('${row['id']}'),
+            name: '${row['name'] ?? ''}',
+            subtitle: '${row['subtitle'] ?? ''}',
+            visualKind: '${row['image_key'] ?? 'PIZZA_TIKKA'}',
+            itemCount: (row['item_count'] as num?)?.toInt() ?? 0,
+          ),
+      ],
+      products: await _mergeSheetProducts([
+        for (final row in products)
+          _mapProduct(row, row, variantsByProduct['${row['id']}'] ?? const []),
+      ], addMissing: areaId == null || areaId.isEmpty),
+      offers: [
+        for (final row in offers)
+          SpecialOffer(
+            id: '${row['id']}',
+            title: '${row['title'] ?? ''}',
+            highlightBadge: '${row['highlight_badge'] ?? ''}',
+            subtitle: '${row['subtitle'] ?? ''}',
+            description: '${row['description'] ?? ''}',
+            visualKind: '${row['image_key'] ?? 'PIZZA_TIKKA'}',
+            bannerKind: '${row['banner_image_key'] ?? 'HERO_BANNER'}',
+            originalPricePkr: (row['original_price_pkr'] as num?)?.toInt() ?? 0,
+            discountedPricePkr:
+                (row['discounted_price_pkr'] as num?)?.toInt() ?? 0,
+            expiryLabel: '${row['expiry_label'] ?? 'Limited time'}',
+            promoCode: '${row['promo_code'] ?? ''}',
+            includedItems: [
+              for (final item in (row['included_items'] as List? ?? const []))
+                '$item',
+            ],
+            minOrderPkr: (row['min_order_pkr'] as num?)?.toInt() ?? 0,
+            linkedProductId: _linkedProductId(row),
+          ),
+      ],
+      deliveryAreas: [
+        for (final row in areas)
+          DeliveryArea(
+            id: '${row['id']}',
+            city: '${row['city'] ?? ''}',
+            name: '${row['name'] ?? ''}',
+            displayLabel: '${row['display_label'] ?? row['name'] ?? ''}',
+            centerLat: (row['center_lat'] as num?)?.toDouble() ?? 33.6261,
+            centerLng: (row['center_lng'] as num?)?.toDouble() ?? 73.0714,
+            deliveryFeePkr: (row['delivery_fee_pkr'] as num?)?.toInt() ?? 100,
+            freeDeliveryThresholdPkr:
+                (row['free_delivery_threshold_pkr'] as num?)?.toInt() ?? 1500,
+            minOrderPkr: (row['min_order_pkr'] as num?)?.toInt() ?? 0,
+          ),
+      ],
+    );
   }
 
   Future<CatalogSnapshot> _fetchLiveCatalogFromSupabase({
@@ -199,12 +290,14 @@ class BfcRepository {
         .order('sort_order');
 
     Map<String, Map<String, dynamic>> pricingByProduct = {};
+    var areaPricingLoaded = false;
     try {
       final pricing = await _client.rpc(
         'get_public_catalog_pricing',
         params: {'p_area_id': areaId},
       );
       if (pricing is List) {
+        areaPricingLoaded = true;
         for (final row in pricing) {
           if (row is Map<String, dynamic>) {
             pricingByProduct['${row['product_id']}'] = row;
@@ -214,6 +307,17 @@ class BfcRepository {
     } catch (_) {
       // Catalog still loads if area pricing RPC is unavailable.
     }
+
+    final visibleProducts = [
+      for (final row in productsDto)
+        if (_productVisibleInArea(
+          row,
+          areaId: areaId,
+          pricing: pricingByProduct['${row['id']}'],
+          areaPricingLoaded: areaPricingLoaded,
+        ))
+          row,
+    ];
 
     return CatalogSnapshot(
       categories: [
@@ -227,13 +331,13 @@ class BfcRepository {
           ),
       ],
       products: await _mergeSheetProducts([
-        for (final row in productsDto)
+        for (final row in visibleProducts)
           _mapProduct(
             row,
             pricingByProduct['${row['id']}'],
             variantsByProduct['${row['id']}'] ?? const [],
           ),
-      ]),
+      ], addMissing: areaId == null || areaId.isEmpty),
       offers: [
         for (final row in offersDto)
           SpecialOffer(
@@ -254,7 +358,7 @@ class BfcRepository {
                 '$item',
             ],
             minOrderPkr: (row['min_order_pkr'] as num?)?.toInt() ?? 0,
-            linkedProductId: row['linked_product_id'] as String?,
+            linkedProductId: _linkedProductId(row),
           ),
       ],
       deliveryAreas: [
@@ -275,6 +379,52 @@ class BfcRepository {
     );
   }
 
+  List<Map<String, dynamic>> _visibleAreaProducts(
+    List<Map<String, dynamic>> products, {
+    String? areaId,
+    required List<Map<String, dynamic>> pricingRows,
+    required bool areaPricingLive,
+  }) {
+    if (areaId == null || areaId.isEmpty || !areaPricingLive) {
+      return [
+        for (final row in products)
+          if (row['is_available'] != false) row,
+      ];
+    }
+    final pricingById = {
+      for (final row in pricingRows) '${row['product_id']}': row,
+    };
+    return [
+      for (final row in products)
+        if (_productVisibleInArea(
+          row,
+          areaId: areaId,
+          pricing: pricingById['${row['id']}'],
+          areaPricingLoaded: true,
+        ))
+          row,
+    ];
+  }
+
+  bool _productVisibleInArea(
+    Map<String, dynamic> row, {
+    String? areaId,
+    Map<String, dynamic>? pricing,
+    required bool areaPricingLoaded,
+  }) {
+    if (row['is_available'] == false || row['is_active'] == false) return false;
+    if (areaId == null || areaId.isEmpty || !areaPricingLoaded) return true;
+    if (pricing == null) return false;
+    return pricing['is_available_in_area'] != false &&
+        pricing['has_approved_merchant_in_area'] != false;
+  }
+
+  String? _linkedProductId(Map<String, dynamic> row) {
+    final value = '${row['linked_product_id'] ?? row['linkedProductId'] ?? ''}'
+        .trim();
+    return value.isEmpty || value == 'null' ? null : value;
+  }
+
   String _portionLabel(Object? raw, String fallback) {
     final value = '${raw ?? ''}'.trim();
     return value.isEmpty ? fallback : value;
@@ -286,13 +436,19 @@ class BfcRepository {
     List<ProductVariantOption> variants = const [],
   ]) {
     final half =
+        (pricing?['half_price_pkr'] as num?)?.toInt() ??
         (pricing?['half_retail_price_pkr'] as num?)?.toInt() ??
+        (row['half_price_pkr'] as num?)?.toInt() ??
         (row['half_retail_price_pkr'] as num?)?.toInt();
     final full =
+        (pricing?['full_price_pkr'] as num?)?.toInt() ??
         (pricing?['full_retail_price_pkr'] as num?)?.toInt() ??
+        (row['full_price_pkr'] as num?)?.toInt() ??
         (row['full_retail_price_pkr'] as num?)?.toInt();
     final base =
+        (pricing?['standard_price_pkr'] as num?)?.toInt() ??
         (pricing?['base_retail_price_pkr'] as num?)?.toInt() ??
+        (row['standard_price_pkr'] as num?)?.toInt() ??
         (row['base_retail_price_pkr'] as num?)?.toInt() ??
         0;
     return Product(
@@ -307,7 +463,10 @@ class BfcRepository {
       fullPricePkr: full,
       rating: (row['rating'] as num?)?.toDouble() ?? 4.7,
       prepMinutes: '${row['prep_minutes_label'] ?? '20-25 min'}',
-      isAvailable: row['is_available'] != false,
+      isAvailable:
+          row['is_available'] != false &&
+          pricing?['is_available_in_area'] != false &&
+          pricing?['has_approved_merchant_in_area'] != false,
       isPopular: row['is_popular'] == true,
       isBestSeller: row['is_best_seller'] == true,
       isRecommended: row['is_recommended'] == true,
@@ -326,6 +485,31 @@ class BfcRepository {
       primaryImageUrl: row['image_url'] as String?,
       optionConfig: ProductOptionConfig.fromJson(row['option_config']),
     );
+  }
+
+  Map<String, List<ProductVariantOption>> _groupVariants(
+    List<Map<String, dynamic>> rows,
+  ) {
+    final grouped = <String, List<ProductVariantOption>>{};
+    for (final row in rows) {
+      final productId = '${row['product_id'] ?? ''}';
+      final price = (row['price_pkr'] as num?)?.toInt() ?? 0;
+      if (productId.isEmpty || price <= 0) continue;
+      grouped
+          .putIfAbsent(productId, () => [])
+          .add(
+            ProductVariantOption(
+              id: '${row['id'] ?? ''}',
+              label: '${row['name'] ?? ''}',
+              customerPricePkr: price,
+              sizeMeasurement: '${row['size_measurement'] ?? ''}'.trim().isEmpty
+                  ? null
+                  : '${row['size_measurement']}'.trim(),
+              sortOrder: (row['sort_order'] as num?)?.toInt() ?? 0,
+            ),
+          );
+    }
+    return grouped;
   }
 
   Future<Map<String, List<ProductVariantOption>>>
@@ -463,7 +647,10 @@ class BfcRepository {
     );
   }
 
-  Future<List<Product>> _mergeSheetProducts(List<Product> products) async {
+  Future<List<Product>> _mergeSheetProducts(
+    List<Product> products, {
+    bool addMissing = true,
+  }) async {
     final merged = <String, Product>{
       for (final product in products) product.id: product,
     };
@@ -492,6 +679,7 @@ class BfcRepository {
             }
             continue;
           }
+          if (!addMissing) continue;
           final price = (row['price_pkr'] as num?)?.toInt() ?? 0;
           if (price <= 0) continue;
           merged[id] = Product(
@@ -514,15 +702,17 @@ class BfcRepository {
       }
     } catch (_) {}
     try {
-      for (final product in await SheetCatalog().fetchPublishedProducts()) {
-        merged.putIfAbsent(product.id, () => product);
+      if (addMissing) {
+        for (final product in await SheetCatalog().fetchPublishedProducts()) {
+          merged.putIfAbsent(product.id, () => product);
+        }
       }
     } catch (_) {}
     try {
       for (final product in await DriveDatabase().fetchProducts()) {
         final existing = merged[product.id];
         if (existing == null) {
-          merged[product.id] = product;
+          if (addMissing) merged[product.id] = product;
           continue;
         }
         final driveImage = product.primaryImageUrl;
@@ -678,10 +868,10 @@ class BfcRepository {
     _checkoutIdempotencyKey = null;
     if (!isConfigured) return;
     try {
-      await _client.rpc(
-        'deactivate_device_push_token',
-        params: {'p_fcm_token': null, 'p_device_id': null},
-      );
+      await _liveRpc('deactivate_device_push_token', {
+        'p_fcm_token': null,
+        'p_device_id': null,
+      });
     } catch (_) {}
     await _client.auth.signOut();
   }
@@ -722,7 +912,7 @@ class BfcRepository {
     if ('${profile['status'] ?? 'ACTIVE'}' != 'ACTIVE') {
       await _client.auth.signOut();
       throw StateError(
-        'Your account is currently suspended. Contact support@bfcpak.com.',
+        'Your account is currently suspended. Contact BFC support.',
       );
     }
     return CustomerAccount(
@@ -756,10 +946,9 @@ class BfcRepository {
     if (!isConfigured || _client.auth.currentUser == null || items.isEmpty) {
       return;
     }
-    await _client.rpc(
-      'merge_guest_cart',
-      params: {'p_items': items.map((item) => item.toRpcPayload()).toList()},
-    );
+    await _liveRpc('merge_guest_cart', {
+      'p_items': items.map((item) => item.toRpcPayload()).toList(),
+    });
   }
 
   Future<void> syncCartItem(CartItem item) async {
@@ -813,24 +1002,10 @@ class BfcRepository {
         final addresses = await _fetchAddressesFromSupabase();
         if (addresses.isNotEmpty) return addresses;
       } catch (_) {
-        // Address tables are unavailable. Load Firebase addresses instead.
+        // Keep addresses on Supabase. Firebase collections are locked.
       }
     }
-    final rows = await _adminFirebaseRows('addresses');
-    return [
-      for (final row in rows)
-        SavedAddress(
-          id: '${row['id']}',
-          label: '${row['label'] ?? 'Home'}',
-          fullAddress: '${row['full_address'] ?? ''}',
-          area: '${row['area_name'] ?? row['area'] ?? ''}',
-          gpsConfirmed: row['is_gps_confirmed'] != false,
-          isDefault: row['is_default'] == true,
-          areaId: row['area_id'] as String?,
-          lat: (row['lat'] as num?)?.toDouble(),
-          lng: (row['lng'] as num?)?.toDouble(),
-        ),
-    ];
+    return const [];
   }
 
   Future<List<SavedAddress>> _fetchAddressesFromSupabase() async {
@@ -898,10 +1073,7 @@ class BfcRepository {
   }
 
   Future<void> setDefaultAddress(String addressId) async {
-    await _client.rpc(
-      'set_default_address',
-      params: {'p_address_id': addressId},
-    );
+    await _liveRpc('set_default_address', {'p_address_id': addressId});
   }
 
   Future<CheckoutValidation> validateCheckout({
@@ -912,6 +1084,15 @@ class BfcRepository {
     double? lat,
     double? lng,
   }) async {
+    final api = await _validateCheckoutFromApi(
+      area: area,
+      items: items,
+      promoCode: promoCode,
+      rewardCode: rewardCode,
+      lat: lat,
+      lng: lng,
+    );
+    if (api != null) return api;
     if (isConfigured) {
       try {
         final raw = await _client.rpc(
@@ -939,13 +1120,55 @@ class BfcRepository {
           );
         }
       } catch (error) {
-        if (_checkoutRpcMissing(error)) {
-          return _validateCheckoutFromFirebase(area: area, items: items);
-        }
-        rethrow;
+        if (!_checkoutRpcMissing(error)) rethrow;
       }
     }
-    return _validateCheckoutFromFirebase(area: area, items: items);
+    if (!isConfigured) {
+      return _validateCheckoutLocally(area: area, items: items);
+    }
+    throw StateError('Checkout could not be validated.');
+  }
+
+  Future<CheckoutValidation?> _validateCheckoutFromApi({
+    required DeliveryArea area,
+    required List<CartItem> items,
+    String? promoCode,
+    String? rewardCode,
+    double? lat,
+    double? lng,
+  }) async {
+    final result = await BfcApiClient.instance.request(
+      'POST',
+      '/api/checkout/validate',
+      body: {
+        'area_id': area.id,
+        'lat': lat ?? area.centerLat,
+        'lng': lng ?? area.centerLng,
+        'items': items.map((item) => item.toRpcPayload()).toList(),
+        'promo_code': promoCode,
+        'reward_code': rewardCode,
+      },
+    );
+    if (!result.ok) {
+      if (result.statusCode == 401 || result.statusCode == 403) {
+        throw StateError(result.message);
+      }
+      return null;
+    }
+    final raw = result.data;
+    if (raw is! Map) return null;
+    final map = Map<String, dynamic>.from(raw);
+    if (map.isEmpty) return null;
+    return CheckoutValidation(
+      eligible: map['eligible'] == true,
+      reason: map['reason'] as String?,
+      message: map['message'] as String?,
+      subtotalPkr: (map['subtotal_pkr'] as num?)?.toInt() ?? 0,
+      deliveryFeePkr: (map['delivery_fee_pkr'] as num?)?.toInt() ?? 0,
+      discountPkr: (map['discount_pkr'] as num?)?.toInt() ?? 0,
+      totalPkr: (map['total_pkr'] as num?)?.toInt() ?? 0,
+      estimatedDeliveryLabel: map['estimated_delivery_label'] as String?,
+    );
   }
 
   bool _checkoutRpcMissing(Object error) {
@@ -955,13 +1178,13 @@ class BfcRepository {
         text.contains('schema cache');
   }
 
-  Future<CheckoutValidation> _validateCheckoutFromFirebase({
+  Future<CheckoutValidation> _validateCheckoutLocally({
     required DeliveryArea area,
     required List<CartItem> items,
   }) async {
     var pricedArea = area;
     try {
-      final catalog = await FirebaseCatalogRepository().fetchCatalog();
+      final catalog = await _fetchCatalogFromApi(areaId: area.id);
       for (final item in catalog?.deliveryAreas ?? const <DeliveryArea>[]) {
         if (item.id == area.id) {
           pricedArea = item;
@@ -1003,6 +1226,37 @@ class BfcRepository {
     double? lng,
   }) async {
     _checkoutIdempotencyKey ??= _uuid.v4();
+    try {
+      final apiOrder = await _placeOrderOnApi(
+        prepaid: prepaid,
+        area: area,
+        fullAddress: fullAddress,
+        contactPhone: contactPhone,
+        instructions: instructions,
+        items: items,
+        promoCode: promoCode,
+        rewardCode: rewardCode,
+        lat: lat,
+        lng: lng,
+      );
+      if (apiOrder != null) return apiOrder;
+    } catch (error) {
+      if (isAmbiguousOrderFailure(error) ||
+          '$error'.toLowerCase().contains('could not be confirmed')) {
+        final existing = await _findOrderByIdempotencyKey(
+          items: items,
+          area: area,
+          fullAddress: fullAddress,
+          contactPhone: contactPhone,
+          prepaid: prepaid,
+        );
+        if (existing != null) return existing;
+        throw StateError(
+          'The order result could not be confirmed. Check My Orders before placing it again.',
+        );
+      }
+      if (!_isApiUnreachable(error)) rethrow;
+    }
     if (isConfigured) {
       try {
         return await _placeOrderOnSupabase(
@@ -1018,19 +1272,132 @@ class BfcRepository {
           lng: lng,
         );
       } catch (error) {
-        if (!_checkoutRpcMissing(error)) rethrow;
+        if (isAmbiguousOrderFailure(error)) {
+          final existing = await _findOrderByIdempotencyKey(
+            items: items,
+            area: area,
+            fullAddress: fullAddress,
+            contactPhone: contactPhone,
+            prepaid: prepaid,
+          );
+          if (existing != null) return existing;
+          throw StateError(
+            'The order result could not be confirmed. Check My Orders before placing it again.',
+          );
+        }
+        rethrow;
       }
     }
-    return _placeOrderOnFirebase(
-      prepaid: prepaid,
+    final existing = await _findOrderByIdempotencyKey(
+      items: items,
       area: area,
       fullAddress: fullAddress,
       contactPhone: contactPhone,
-      instructions: instructions,
-      items: items,
-      lat: lat,
-      lng: lng,
+      prepaid: prepaid,
     );
+    if (existing != null) return existing;
+    throw StateError(
+      'The order could not be confirmed. Check My Orders before placing it again.',
+    );
+  }
+
+  bool _isApiUnreachable(Object error) {
+    final text = '$error'.toLowerCase();
+    return text.contains('bfc api') ||
+        text.contains('failed host lookup') ||
+        text.contains('connection refused') ||
+        text.contains('network is unreachable') ||
+        text.contains('failed to fetch') ||
+        text.contains('xmlhttprequest error');
+  }
+
+  Future<CustomerOrder?> _placeOrderOnApi({
+    required bool prepaid,
+    required DeliveryArea area,
+    required String fullAddress,
+    required String contactPhone,
+    required String instructions,
+    required List<CartItem> items,
+    String? promoCode,
+    String? rewardCode,
+    double? lat,
+    double? lng,
+  }) async {
+    final result = await BfcApiClient.instance.request(
+      'POST',
+      '/api/orders',
+      body: {
+        'prepaid': prepaid,
+        'idempotency_key': _checkoutIdempotencyKey,
+        'area_id': area.id,
+        'lat': lat ?? area.centerLat,
+        'lng': lng ?? area.centerLng,
+        'full_address': fullAddress.trim(),
+        'contact_phone': contactPhone.trim(),
+        'instructions': instructions.trim(),
+        'items': items.map((item) => item.toRpcPayload()).toList(),
+        'promo_code': promoCode,
+        'reward_code': rewardCode,
+      },
+    );
+    if (result.timedOut || result.statusCode == 202) {
+      throw StateError(
+        result.message.isEmpty
+            ? 'The order result could not be confirmed. Check My Orders before placing it again.'
+            : result.message,
+      );
+    }
+    if (!result.ok) {
+      if (result.unreachable) {
+        throw StateError('The BFC API is unreachable.');
+      }
+      throw StateError(
+        result.message.isEmpty
+            ? 'The order could not be placed.'
+            : result.message,
+      );
+    }
+    final raw = result.data;
+    if (raw is! Map) return null;
+    final map = Map<String, dynamic>.from(raw);
+    final outcome = '${map['outcome'] ?? map['status'] ?? ''}'.toUpperCase();
+    if (outcome == 'UNKNOWN') {
+      throw StateError(
+        '${map['message'] ?? 'The order result could not be confirmed. Check My Orders before placing it again.'}',
+      );
+    }
+    if ('${map['order_code'] ?? map['order_id'] ?? ''}'.trim().isEmpty) {
+      return null;
+    }
+    _checkoutIdempotencyKey = null;
+    final order = CustomerOrder(
+      orderId: '${map['order_code'] ?? map['order_id'] ?? ''}',
+      createdAtLabel: 'Just now',
+      items: items,
+      subtotalPkr: (map['subtotal_pkr'] as num?)?.toInt() ?? 0,
+      deliveryFeePkr: (map['delivery_fee_pkr'] as num?)?.toInt() ?? 0,
+      discountPkr: (map['discount_pkr'] as num?)?.toInt() ?? 0,
+      totalPkr: (map['total_pkr'] as num?)?.toInt() ?? 0,
+      deliveryAddress: '$fullAddress, ${area.displayLabel}',
+      contactPhone: contactPhone,
+      paymentMethod: prepaid ? 'Prepaid' : 'Cash on Delivery',
+      status: OrderStatusX.parse('${map['status'] ?? 'PLACED'}'),
+      assignedKitchenLabel:
+          '${map['merchant_display_label'] ?? 'Assigning kitchen...'}',
+      estimatedDelivery: '${map['estimated_delivery_label'] ?? '35-45 min'}',
+      riderName: prepaid ? 'Assigning after approval' : 'Assigning rider...',
+      riderCode: 'PENDING',
+      dbOrderUuid: map['order_id'] as String?,
+      paymentStatus:
+          '${map['payment_status'] ?? (prepaid ? 'AWAITING_PAYMENT' : 'PENDING')}',
+      unpaidRiskFlag: prepaid,
+      unpaidRiskLabel: prepaid ? 'UNPAID — PAYMENT NOT VERIFIED' : null,
+      provisionalMerchantWarning: prepaid
+          ? 'DO NOT PREPARE OR DISPATCH — WAITING FOR PAYMENT VERIFICATION'
+          : null,
+    );
+    _sessionOrders.insert(0, order);
+    return order;
   }
 
   Future<CustomerOrder> _placeOrderOnSupabase({
@@ -1060,8 +1427,13 @@ class BfcRepository {
         'p_reward_code': rewardCode,
       },
     );
-    _checkoutIdempotencyKey = null;
     final map = raw is Map<String, dynamic> ? raw : <String, dynamic>{};
+    if ('${map['order_code'] ?? map['order_id'] ?? ''}'.trim().isEmpty) {
+      throw StateError(
+        'The order result could not be confirmed. Check My Orders before placing it again.',
+      );
+    }
+    _checkoutIdempotencyKey = null;
     return CustomerOrder(
       orderId: '${map['order_code'] ?? ''}',
       createdAtLabel: 'Just now',
@@ -1089,91 +1461,78 @@ class BfcRepository {
     );
   }
 
-  Future<CustomerOrder> _placeOrderOnFirebase({
-    required bool prepaid,
+  Future<CustomerOrder?> _findOrderByIdempotencyKey({
+    required List<CartItem> items,
     required DeliveryArea area,
     required String fullAddress,
     required String contactPhone,
-    required String instructions,
-    required List<CartItem> items,
-    double? lat,
-    double? lng,
+    required bool prepaid,
   }) async {
-    final validation = await _validateCheckoutFromFirebase(
-      area: area,
-      items: items,
-    );
-    if (!validation.eligible) {
-      throw StateError(validation.message ?? 'Checkout is not eligible');
+    final key = _checkoutIdempotencyKey;
+    final uid = _clientOrNull?.auth.currentUser?.id;
+    if (key == null || key.isEmpty) return null;
+    if (isConfigured && uid != null) {
+      try {
+        final rows = await _client
+            .from('orders')
+            .select('*, order_items(*)')
+            .eq('idempotency_key', key)
+            .eq('customer_id', uid)
+            .limit(1);
+        if (rows.isNotEmpty) {
+          _checkoutIdempotencyKey = null;
+          return mapOrder(Map<String, dynamic>.from(rows.first));
+        }
+      } catch (_) {}
     }
-    final id = _uuid.v4();
-    final order = CustomerOrder(
-      orderId: 'BFC-${id.substring(0, 8).toUpperCase()}',
-      createdAtLabel: 'Just now',
-      items: items,
-      subtotalPkr: validation.subtotalPkr,
-      deliveryFeePkr: validation.deliveryFeePkr,
-      discountPkr: validation.discountPkr,
-      totalPkr: validation.totalPkr,
-      deliveryAddress: '$fullAddress, ${area.displayLabel}',
-      contactPhone: contactPhone,
-      paymentMethod: prepaid ? 'Prepaid' : 'Cash on Delivery',
-      status: OrderStatusX.parse('PLACED'),
-      assignedKitchenLabel: 'Assigning kitchen...',
-      estimatedDelivery: validation.estimatedDeliveryLabel ?? '35-45 min',
-      riderName: prepaid ? 'Assigning after approval' : 'Assigning rider...',
-      riderCode: 'PENDING',
-      dbOrderUuid: id,
-      paymentStatus: prepaid ? 'AWAITING_PAYMENT' : 'PENDING',
-      unpaidRiskFlag: prepaid,
-      unpaidRiskLabel: prepaid ? 'UNPAID — PAYMENT NOT VERIFIED' : null,
-      provisionalMerchantWarning: prepaid
-          ? 'DO NOT PREPARE OR DISPATCH — WAITING FOR PAYMENT VERIFICATION'
-          : null,
+    final api = await BfcApiClient.instance.getJson(
+      '/api/orders/reconcile?idempotencyKey=${Uri.encodeQueryComponent(key)}',
     );
-    final saved = await _writeAdminDoc('orders', id, {
-      'order_code': order.orderId,
-      'customer_phone': contactPhone,
-      'customer_id': _clientOrNull?.auth.currentUser?.id,
-      'area_id': area.id,
-      'delivery_address_snapshot': {
-        'full_address': fullAddress,
-        'area_name': area.displayLabel,
-        'lat': lat ?? area.centerLat,
-        'lng': lng ?? area.centerLng,
-      },
-      'instructions': instructions,
-      'subtotal_pkr': order.subtotalPkr,
-      'delivery_fee_pkr': order.deliveryFeePkr,
-      'discount_pkr': order.discountPkr,
-      'total_pkr': order.totalPkr,
-      'payment_method': prepaid ? 'PREPAID' : 'COD',
-      'payment_status': order.paymentStatus,
-      'status': 'PLACED',
-      'created_at': DateTime.now().toUtc().toIso8601String(),
-      'order_items': [
-        for (final item in items)
-          {
-            'product_id': item.productId,
-            'product_name_snapshot': item.name,
-            'image_key_snapshot': item.visualKind,
-            'size': item.size.wire,
-            'unit_retail_price_pkr': item.unitPricePkr,
-            'quantity': item.quantity,
-          },
-      ],
-    });
-    _checkoutIdempotencyKey = null;
-    if (!saved) {
-      throw StateError(
-        'Order could not be saved because Supabase order tables are unavailable and Firebase rejected the write.',
+    if (api is Map) {
+      final map = Map<String, dynamic>.from(api);
+      if ('${map['outcome'] ?? ''}'.toUpperCase() == 'UNKNOWN') return null;
+      if ('${map['order_code'] ?? map['order_id'] ?? ''}'.trim().isEmpty) {
+        return null;
+      }
+      _checkoutIdempotencyKey = null;
+      return CustomerOrder(
+        orderId: '${map['order_code'] ?? map['order_id'] ?? ''}',
+        createdAtLabel: 'Just now',
+        items: items,
+        subtotalPkr: (map['subtotal_pkr'] as num?)?.toInt() ?? 0,
+        deliveryFeePkr: (map['delivery_fee_pkr'] as num?)?.toInt() ?? 0,
+        discountPkr: (map['discount_pkr'] as num?)?.toInt() ?? 0,
+        totalPkr: (map['total_pkr'] as num?)?.toInt() ?? 0,
+        deliveryAddress: '$fullAddress, ${area.displayLabel}',
+        contactPhone: contactPhone,
+        paymentMethod: prepaid ? 'Prepaid' : 'Cash on Delivery',
+        status: OrderStatusX.parse('${map['status'] ?? ''}'),
+        assignedKitchenLabel:
+            '${map['merchant_display_label'] ?? 'Assigning kitchen...'}',
+        estimatedDelivery: '${map['estimated_delivery_label'] ?? '35-45 min'}',
+        riderName: prepaid ? 'Assigning after approval' : 'Assigning rider...',
+        riderCode: 'PENDING',
+        dbOrderUuid: map['order_id'] as String?,
+        paymentStatus:
+            '${map['payment_status'] ?? (prepaid ? 'AWAITING_PAYMENT' : 'PENDING')}',
+        unpaidRiskFlag: prepaid,
+        unpaidRiskLabel: prepaid ? 'UNPAID — PAYMENT NOT VERIFIED' : null,
+        provisionalMerchantWarning: prepaid
+            ? 'DO NOT PREPARE OR DISPATCH — WAITING FOR PAYMENT VERIFICATION'
+            : null,
       );
     }
-    _sessionOrders.insert(0, order);
-    return order;
+    return null;
   }
 
   Future<List<CustomerOrder>> fetchMyOrders() async {
+    final apiRows = await BfcApiClient.instance.getJson('/api/orders');
+    if (apiRows is List) {
+      return [
+        for (final row in apiRows)
+          if (row is Map) mapOrder(Map<String, dynamic>.from(row)),
+      ];
+    }
     if (isConfigured && _client.auth.currentUser != null) {
       try {
         final rows = await _client
@@ -1181,24 +1540,8 @@ class BfcRepository {
             .select('*, order_items(*)')
             .order('created_at', ascending: false)
             .limit(40);
-        if (rows.isNotEmpty) {
-          return [for (final row in rows) mapOrder(row)];
-        }
-      } catch (_) {
-        // Orders table is unavailable. Load Firebase orders instead.
-      }
-    }
-    final firebaseRows = await _adminFirebaseRows('orders');
-    if (firebaseRows.isNotEmpty) {
-      final userId = _clientOrNull?.auth.currentUser?.id;
-      final mine = [
-        for (final row in firebaseRows)
-          if (userId == null ||
-              '${row['customer_id'] ?? ''}'.isEmpty ||
-              '${row['customer_id']}' == userId)
-            mapOrder(row),
-      ];
-      if (mine.isNotEmpty) return mine;
+        return [for (final row in rows) mapOrder(row)];
+      } catch (_) {}
     }
     return List<CustomerOrder>.from(_sessionOrders);
   }
@@ -1213,7 +1556,7 @@ class BfcRepository {
       ].where((part) => part != null && '$part'.trim().isNotEmpty).join(', ');
     }
     final items = <CartItem>[];
-    final rawItems = dto['order_items'];
+    final rawItems = dto['order_items'] ?? dto['items'];
     if (rawItems is List) {
       for (var i = 0; i < rawItems.length; i++) {
         final line = rawItems[i];
@@ -1222,11 +1565,20 @@ class BfcRepository {
           CartItem(
             key: '${line['id'] ?? '${dto['id']}_$i'}',
             productId: '${line['product_id'] ?? ''}',
-            name: '${line['product_name_snapshot'] ?? ''}',
+            name: '${line['product_name_snapshot'] ?? line['name'] ?? ''}',
             visualKind: '${line['image_key_snapshot'] ?? 'PIZZA_TIKKA'}',
             size: ProductSizeOptionX.parse('${line['size']}'),
-            unitPricePkr: (line['unit_retail_price_pkr'] as num?)?.toInt() ?? 0,
-            quantity: (line['quantity'] as num?)?.toInt() ?? 1,
+            unitPricePkr:
+                (line['unit_retail_price_pkr'] as num?)?.toInt() ??
+                (((line['total_pkr'] as num?)?.toInt() ?? 0) ~/
+                    (((line['quantity'] as num?)?.toInt() ??
+                            (line['qty'] as num?)?.toInt() ??
+                            1)
+                        .clamp(1, 9999))),
+            quantity:
+                (line['quantity'] as num?)?.toInt() ??
+                (line['qty'] as num?)?.toInt() ??
+                1,
             isOfferBundle: line['is_offer_bundle'] == true,
             pricingMode: PricingModeX.parse('${line['pricing_mode']}'),
             variantId: line['variant_id'] as String?,
@@ -1236,30 +1588,55 @@ class BfcRepository {
         );
       }
     }
+    final createdLabel = '${dto['created_label'] ?? dto['created_at'] ?? ''}'
+        .replaceFirst('T', ' ')
+        .split('.')
+        .first;
+    final history = <Map<String, dynamic>>[];
+    final rawHistory = dto['status_history'];
+    if (rawHistory is List) {
+      for (final entry in rawHistory) {
+        if (entry is Map) history.add(Map<String, dynamic>.from(entry));
+      }
+    }
+    if (address == 'Delivery address') {
+      final flat = '${dto['delivery_address'] ?? ''}'.trim();
+      if (flat.isNotEmpty) address = flat;
+    }
     return CustomerOrder(
       orderId: '${dto['order_code'] ?? dto['id']}',
-      createdAtLabel: '${dto['created_at'] ?? ''}'
-          .replaceFirst('T', ' ')
-          .split('.')
-          .first,
+      createdAtLabel: createdLabel,
       items: items,
       subtotalPkr: (dto['subtotal_pkr'] as num?)?.toInt() ?? 0,
       deliveryFeePkr: (dto['delivery_fee_pkr'] as num?)?.toInt() ?? 0,
       discountPkr: (dto['discount_pkr'] as num?)?.toInt() ?? 0,
       totalPkr: (dto['total_pkr'] as num?)?.toInt() ?? 0,
       deliveryAddress: address,
-      contactPhone: '${dto['customer_phone'] ?? ''}',
+      contactPhone: '${dto['customer_phone'] ?? ''}'.trim(),
       paymentMethod: '${dto['payment_method']}'.toUpperCase() == 'PREPAID'
           ? 'Prepaid'
           : 'Cash on Delivery',
       status: OrderStatusX.parse('${dto['status']}'),
-      assignedKitchenLabel: '${dto['merchant_display_label'] ?? ''}',
+      assignedKitchenLabel:
+          '${dto['merchant_display_label'] ?? dto['merchant_name'] ?? ''}',
       estimatedDelivery: '${dto['estimated_delivery_label'] ?? ''}',
       riderName: '${dto['rider_name'] ?? 'Assigning rider...'}',
       riderCode: '${dto['rider_code'] ?? 'PENDING'}',
-      dbOrderUuid: dto['id'] as String?,
+      dbOrderUuid: '${dto['id'] ?? dto['order_uuid'] ?? ''}'.trim().isEmpty
+          ? null
+          : '${dto['id'] ?? dto['order_uuid']}',
       paymentStatus: '${dto['payment_status'] ?? 'PENDING'}',
       hasAssignedRider: dto['rider_id'] != null,
+      unpaidRiskFlag: dto['unpaid_risk_flag'] == true,
+      unpaidRiskLabel: dto['unpaid_risk_label'] as String?,
+      provisionalMerchantWarning: dto['provisional_merchant_warning'] as String?,
+      customerName: '${dto['customer_name'] ?? ''}'.trim(),
+      deliveryInstructions: '${dto['delivery_instructions'] ?? ''}'.trim(),
+      areaName: '${dto['area_name'] ?? ''}'.trim(),
+      paymentReference: '${dto['payment_reference'] ?? ''}'.trim(),
+      hasPaymentProof: dto['has_payment_proof'] == true,
+      riderPhone: '${dto['rider_phone'] ?? ''}'.trim(),
+      statusHistory: history,
     );
   }
 
@@ -1269,7 +1646,7 @@ class BfcRepository {
       if (!isConfigured) {
         return const LoyaltySummary();
       }
-      raw = await _client.rpc('get_my_loyalty_summary');
+      raw = await _liveRpc('get_my_loyalty_summary');
     } catch (_) {
       return const LoyaltySummary();
     }
@@ -1293,22 +1670,14 @@ class BfcRepository {
   Future<List<AppNotification>> fetchNotifications() async {
     if (isConfigured && _client.auth.currentUser != null) {
       try {
-        final raw = await _client.rpc(
-          'list_my_notifications',
-          params: {
-            'p_category': null,
-            'p_unread_only': false,
-            'p_limit': 50,
-            'p_offset': 0,
-          },
-        );
+        final raw = await _liveRpc('list_my_notifications', {
+          'p_category': null,
+          'p_unread_only': false,
+          'p_limit': 50,
+          'p_offset': 0,
+        });
         final items = raw is Map ? raw['items'] : raw;
-        if (items is List && items.isNotEmpty) {
-          return [
-            for (final row in items)
-              if (row is Map<String, dynamic>) _mapNotification(row),
-          ];
-        }
+        if (items is List) return _mapNotificationRows(items);
       } catch (_) {}
       try {
         final rows = await _client
@@ -1316,16 +1685,26 @@ class BfcRepository {
             .select()
             .order('created_at', ascending: false)
             .limit(30);
-        if (rows.isNotEmpty) {
-          return [for (final row in rows) _mapNotification(row)];
-        }
+        return _mapNotificationRows(rows);
       } catch (_) {}
     }
-    final rows = await _adminFirebaseRows('notifications');
-    return [for (final row in rows) _mapNotification(row)];
+    return const [];
+  }
+
+  List<AppNotification> _mapNotificationRows(dynamic rows) {
+    if (rows is! List) return const [];
+    return [
+      for (final row in rows)
+        if (row is Map) _mapNotification(Map<String, dynamic>.from(row)),
+    ];
   }
 
   AppNotification _mapNotification(Map<String, dynamic> dto) {
+    final related = '${dto['related_order_id'] ?? ''}'.trim();
+    final payload = dto['action_payload'];
+    final orderCode = payload is Map
+        ? '${payload['order_code'] ?? ''}'.trim()
+        : '';
     return AppNotification(
       id: '${dto['id']}',
       title: '${dto['title'] ?? ''}',
@@ -1335,33 +1714,57 @@ class BfcRepository {
       type: '${dto['type'] ?? 'SYSTEM'}',
       category: '${dto['category'] ?? 'SYSTEM'}',
       priority: '${dto['priority'] ?? 'NORMAL'}',
-      relatedOrderId: dto['related_order_id'] as String?,
+      relatedOrderId: related.isEmpty || related == 'null' ? null : related,
       actionScreen: dto['action_screen'] as String?,
+      actionOrderCode: orderCode.isEmpty ? null : orderCode,
     );
   }
 
   Future<void> markAllNotificationsRead() async {
     try {
-      await _client.rpc(
-        'mark_all_notifications_read',
-        params: {'p_category': null},
-      );
+      await _liveRpc('mark_all_notifications_read', {'p_category': null});
     } catch (_) {
-      await _client.rpc('mark_notifications_read');
+      await _liveRpc('mark_notifications_read');
     }
   }
 
+  Future<String> fetchSupportWhatsAppNumber() async {
+    final api = await BfcApiClient.instance.getJson('/api/support-contact');
+    if (api is Map) {
+      final enabled = api['is_enabled'] != false;
+      final number = '${api['whatsapp_number'] ?? api['whatsapp'] ?? ''}'
+          .trim();
+      if (enabled && number.replaceAll(RegExp(r'\D'), '').length >= 7) {
+        return number;
+      }
+    }
+    if (isConfigured) {
+      try {
+        final raw = await _client.rpc('get_public_support_contact');
+        if (raw is Map) {
+          final enabled = raw['is_enabled'] == true;
+          final number = '${raw['whatsapp_number'] ?? ''}'.trim();
+          if (enabled && number.replaceAll(RegExp(r'\D'), '').length >= 7) {
+            return number;
+          }
+        }
+      } catch (_) {}
+    }
+    return '03053346690';
+  }
+
   Future<List<PaymentAccount>> fetchPaymentAccounts() async {
+    final api = await BfcApiClient.instance.getJson('/api/payment-accounts');
+    final fromApi = _paymentAccountsFrom(api);
+    if (fromApi.isNotEmpty) return fromApi;
     if (isConfigured) {
       try {
         final raw = await _client.rpc('get_enabled_payment_accounts');
         final accounts = _paymentAccountsFrom(raw);
         if (accounts.isNotEmpty) return accounts;
-      } catch (_) {
-        // Payment RPCs are missing until the Supabase schema is applied.
-      }
+      } catch (_) {}
     }
-    return _paymentAccountsFromFirebase();
+    return defaultCheckoutWallets;
   }
 
   List<PaymentAccount> _paymentAccountsFrom(dynamic raw) {
@@ -1373,28 +1776,8 @@ class BfcRepository {
     if (rows is! List) return const [];
     return [
       for (final row in rows)
-        if (row is Map)
-          PaymentAccount(
-            providerId: '${row['provider_id'] ?? row['id'] ?? ''}',
-            displayTitle:
-                '${row['display_title'] ?? row['provider_id'] ?? row['id'] ?? ''}',
-            accountTitle: '${row['account_title'] ?? ''}',
-            accountNumber: '${row['account_number'] ?? ''}',
-            iban: '${row['iban'] ?? ''}',
-            isEnabled: row['is_enabled'] != false,
-          ),
-    ];
-  }
-
-  Future<List<PaymentAccount>> _paymentAccountsFromFirebase() async {
-    try {
-      final catalog = await FirebaseCatalogRepository().fetchCatalogDocument();
-      final fromCatalog = _paymentAccountsFrom(
-        catalog?['payment_accounts'] ?? catalog?['paymentAccounts'],
-      );
-      if (fromCatalog.isNotEmpty) return fromCatalog;
-    } catch (_) {}
-    return _paymentAccountsFrom(await _adminFirebaseRows('payment_accounts'));
+        if (row is Map) paymentAccountFromRow(row),
+    ].where((account) => account.providerId.isNotEmpty).toList();
   }
 
   Future<void> submitPaymentProof({
@@ -1403,11 +1786,47 @@ class BfcRepository {
     required String txnRef,
     String? evidencePath,
   }) async {
+    final result = await BfcApiClient.instance.request(
+      'POST',
+      '/api/orders/${Uri.encodeComponent(orderId)}/payment-proof',
+      body: {
+        'provider_id': providerId,
+        'transaction_reference': txnRef,
+        'evidence_path': evidencePath,
+      },
+    );
+    if (result.ok || result.statusCode == 202) {
+      final raw = result.data;
+      if (raw is Map) {
+        final status = '${raw['payment_status'] ?? raw['status'] ?? ''}'
+            .toUpperCase();
+        if (status == 'PAYMENT_VERIFIED' ||
+            status == 'VERIFIED' ||
+            status == 'PREPAID_VERIFIED') {
+          throw StateError(
+            'Payment proof was submitted for review. It is not a verified payment.',
+          );
+        }
+      }
+      if (result.statusCode == 202) {
+        throw StateError(
+          'Payment proof could not be confirmed. Retry with the same order. Proof is not a verified payment.',
+        );
+      }
+      return;
+    }
+    if (!result.unreachable) {
+      throw StateError(
+        result.message.isEmpty
+            ? 'Payment proof could not be submitted.'
+            : result.message,
+      );
+    }
     await _client.rpc(
       'submit_customer_payment_proof',
       params: {
         'p_order_id': orderId,
-        'p_provider': providerId,
+        'p_provider': providerId.trim().isEmpty ? 'JAZZCASH' : providerId,
         'p_transaction_reference': txnRef,
         'p_evidence_path': evidencePath,
       },
@@ -1447,12 +1866,6 @@ class BfcRepository {
       } catch (_) {
         rows = const [];
       }
-    }
-    if (rows.isEmpty) {
-      rows = [
-        for (final row in await _adminFirebaseRows('merchants'))
-          if ('${row['id']}' == merchantId) row,
-      ];
     }
     if (rows.isEmpty) return null;
     final row = rows.first;
@@ -1544,9 +1957,6 @@ class BfcRepository {
         rows = const [];
       }
     }
-    if (rows.isEmpty) {
-      rows = await _adminFirebaseRows('merchant_payouts');
-    }
     return [
       for (final row in rows)
         MerchantPayoutSummary(
@@ -1573,16 +1983,13 @@ class BfcRepository {
     int? fullPkr,
     bool? outOfStock,
   }) async {
-    await _client.rpc(
-      'submit_merchant_supply_price',
-      params: {
-        'p_product_id': productId,
-        'p_standard_pkr': standardPkr,
-        'p_half_pkr': halfPkr,
-        'p_full_pkr': fullPkr,
-        'p_out_of_stock': outOfStock,
-      },
-    );
+    await _liveRpc('submit_merchant_supply_price', {
+      'p_product_id': productId,
+      'p_standard_pkr': standardPkr,
+      'p_half_pkr': halfPkr,
+      'p_full_pkr': fullPkr,
+      'p_out_of_stock': outOfStock,
+    });
   }
 
   Future<List<MerchantImprovementInstruction>>
@@ -1590,9 +1997,9 @@ class BfcRepository {
     dynamic raw;
     try {
       if (!isConfigured) return const [];
-      raw = await _client.rpc('merchant_list_my_improvement_instructions');
+      raw = await _liveRpc('merchant_list_my_improvement_instructions');
     } catch (_) {
-      raw = await _adminFirebaseRows('merchant_instructions');
+      raw = const [];
     }
     if (raw is! List) return const [];
     return [
@@ -1614,14 +2021,11 @@ class BfcRepository {
     required String status,
     required String correctiveAction,
   }) async {
-    await _client.rpc(
-      'merchant_respond_to_instruction',
-      params: {
-        'p_instruction_id': instructionId,
-        'p_status': status,
-        'p_corrective_action': correctiveAction,
-      },
-    );
+    await _liveRpc('merchant_respond_to_instruction', {
+      'p_instruction_id': instructionId,
+      'p_status': status,
+      'p_corrective_action': correctiveAction,
+    });
   }
 
   Future<List<MerchantOnboardingRequest>> fetchMyOnboardingRequests() async {
@@ -1668,10 +2072,9 @@ class BfcRepository {
   }
 
   Future<OrderChatState> fetchOrderChat(String orderUuid) async {
-    final raw = await _client.rpc(
-      'get_order_chat_messages',
-      params: {'p_order_id': orderUuid},
-    );
+    final raw = await _liveRpc('get_order_chat_messages', {
+      'p_order_id': orderUuid,
+    });
     if (raw is! Map) return const OrderChatState();
     final messages = raw['messages'];
     return OrderChatState(
@@ -1694,14 +2097,23 @@ class BfcRepository {
   }
 
   Future<void> sendOrderChatMessage(String orderUuid, String body) async {
-    await _client.rpc(
-      'send_order_chat_message',
-      params: {'p_order_id': orderUuid, 'p_body': body},
-    );
+    await _liveRpc('send_order_chat_message', {
+      'p_order_id': orderUuid,
+      'p_body': body,
+    });
   }
 
   Future<List<CustomerOrder>> fetchMerchantOrders(String merchantId) async {
     if (!isConfigured) return const [];
+    try {
+      final raw = await _liveRpc('merchant_list_my_orders');
+      if (raw is List) {
+        return [
+          for (final row in raw)
+            if (row is Map) mapOrder(Map<String, dynamic>.from(row)),
+        ];
+      }
+    } catch (_) {}
     try {
       final rows = await _client
           .from('orders')
@@ -1716,21 +2128,18 @@ class BfcRepository {
   }
 
   Future<void> merchantOrderAction(String orderId, String action) async {
-    await _client.rpc(
-      'merchant_order_action',
-      params: {'p_order_id': orderId, 'p_action': action},
-    );
+    await _liveRpc('merchant_order_action', {
+      'p_order_id': orderId,
+      'p_action': action,
+    });
   }
 
   Future<void> setMerchantAcceptingOrders(bool accepting) async {
-    await _client.rpc(
-      'toggle_merchant_open_status',
-      params: {'p_is_open': accepting},
-    );
+    await _liveRpc('toggle_merchant_open_status', {'p_is_open': accepting});
   }
 
   Future<Map<String, dynamic>> fetchMerchantAvailabilityState() async {
-    final raw = await _client.rpc('get_merchant_availability_state');
+    final raw = await _liveRpc('get_merchant_availability_state');
     if (raw is Map<String, dynamic>) return raw;
     if (raw is Map) return Map<String, dynamic>.from(raw);
     return const {};
@@ -1739,25 +2148,19 @@ class BfcRepository {
   Future<void> saveMerchantWeeklySchedule(
     List<Map<String, dynamic>> days,
   ) async {
-    await _client.rpc(
-      'save_merchant_weekly_schedule',
-      params: {'p_days': days},
-    );
+    await _liveRpc('save_merchant_weekly_schedule', {'p_days': days});
   }
 
   Future<List<MerchantDeal>> fetchMerchantDeals() async {
     dynamic raw;
     try {
       if (!isConfigured) {
-        raw = await _adminFirebaseRows('deals');
+        raw = const [];
       } else {
-        raw = await _client.rpc('merchant_list_my_deals');
+        raw = await _liveRpc('merchant_list_my_deals');
       }
     } catch (_) {
-      raw = await _adminFirebaseRows('deals');
-    }
-    if (raw is List && raw.isEmpty) {
-      raw = await _adminFirebaseRows('deals');
+      raw = const [];
     }
     if (raw is! List) return const [];
     return [
@@ -1775,14 +2178,37 @@ class BfcRepository {
   }
 
   Future<void> toggleMerchantDealPause(String dealId, bool paused) async {
-    await _client.rpc(
-      'merchant_toggle_deal_pause',
-      params: {'p_deal_id': dealId, 'p_paused': paused},
-    );
+    await _liveRpc('merchant_toggle_deal_pause', {
+      'p_deal_id': dealId,
+      'p_paused': paused,
+    });
   }
 
   Future<List<MerchantRiderAccount>> fetchMerchantRiders() async {
+    final raw = await _rpcOrNull('merchant_list_my_riders');
+    if (raw is List) {
+      return [
+        for (final row in raw)
+          if (row is Map) _merchantRiderFromRow(Map<String, dynamic>.from(row)),
+      ];
+    }
     return _fallbackMerchantRiders();
+  }
+
+  MerchantRiderAccount _merchantRiderFromRow(Map<String, dynamic> row) {
+    return MerchantRiderAccount(
+      id: '${row['id'] ?? ''}',
+      fullName: '${row['full_name'] ?? ''}',
+      phone: '${row['phone'] ?? ''}',
+      email: '${row['email'] ?? ''}',
+      status: '${row['status'] ?? ''}',
+      riderCode: '${row['rider_code'] ?? ''}',
+      areaId: row['area_id'] as String?,
+      areaLabel: row['area_label'] as String?,
+      bikeNumber: '${row['bike_number'] ?? ''}',
+      cnic: '${row['cnic'] ?? ''}',
+      merchantName: '${row['merchant_name'] ?? ''}',
+    );
   }
 
   Future<List<MerchantRiderAccount>> _fallbackMerchantRiders() async {
@@ -1838,7 +2264,8 @@ class BfcRepository {
     final raw = await _requireRpc('merchant_create_rider', {
       'p_payload': payload,
     });
-    return raw is Map<String, dynamic> ? raw : <String, dynamic>{};
+    if (raw is Map) return Map<String, dynamic>.from(raw);
+    return <String, dynamic>{};
   }
 
   Future<void> updateMerchantRider(Map<String, dynamic> payload) async {
@@ -1860,7 +2287,7 @@ class BfcRepository {
     String name, [
     Map<String, dynamic>? params,
   ]) async {
-    return _client.rpc(name, params: params);
+    return _liveRpc(name, params);
   }
 
   Future<List<MerchantCatalogProduct>> fetchMerchantCatalogProducts() async {
@@ -2019,7 +2446,7 @@ class BfcRepository {
 
   Future<List<MerchantDeliveryAreaChoice>> fetchMerchantDeliveryAreas() async {
     try {
-      final raw = await _client.rpc('merchant_list_delivery_areas');
+      final raw = await _liveRpc('merchant_list_delivery_areas');
       if (raw is List) {
         return [
           for (final row in raw)
@@ -2066,20 +2493,17 @@ class BfcRepository {
   }
 
   Future<void> saveMerchantDeliveryAreas(List<String> areaIds) async {
-    await _client.rpc(
-      'merchant_set_delivery_areas',
-      params: {'p_area_ids': areaIds},
-    );
+    await _liveRpc('merchant_set_delivery_areas', {'p_area_ids': areaIds});
   }
 
   Future<void> saveMerchantAreaRadius({
     required String areaId,
     required double radiusKm,
   }) async {
-    await _client.rpc(
-      'merchant_set_area_radius',
-      params: {'p_area_id': areaId, 'p_radius_km': radiusKm},
-    );
+    await _liveRpc('merchant_set_area_radius', {
+      'p_area_id': areaId,
+      'p_radius_km': radiusKm,
+    });
   }
 
   Future<Map<String, dynamic>> createMerchantDeliveryArea({
@@ -2090,17 +2514,14 @@ class BfcRepository {
     required double longitude,
     required double radiusKm,
   }) async {
-    final raw = await _client.rpc(
-      'merchant_create_delivery_area',
-      params: {
-        'p_name': name.trim(),
-        'p_city': city.trim(),
-        'p_display_label': displayLabel.trim(),
-        'p_center_lat': latitude,
-        'p_center_lng': longitude,
-        'p_radius_km': radiusKm,
-      },
-    );
+    final raw = await _liveRpc('merchant_create_delivery_area', {
+      'p_name': name.trim(),
+      'p_city': city.trim(),
+      'p_display_label': displayLabel.trim(),
+      'p_center_lat': latitude,
+      'p_center_lng': longitude,
+      'p_radius_km': radiusKm,
+    });
     if (raw is Map<String, dynamic>) return raw;
     if (raw is Map) return Map<String, dynamic>.from(raw);
     return {'ok': true};
@@ -2111,14 +2532,11 @@ class BfcRepository {
     required double longitude,
     double? radiusKm,
   }) async {
-    await _client.rpc(
-      'merchant_update_shop_coverage',
-      params: {
-        'p_lat': latitude,
-        'p_lng': longitude,
-        'p_max_radius_km': radiusKm,
-      },
-    );
+    await _liveRpc('merchant_update_shop_coverage', {
+      'p_lat': latitude,
+      'p_lng': longitude,
+      'p_max_radius_km': radiusKm,
+    });
   }
 
   Future<String> createMerchantDeal({
@@ -2130,24 +2548,21 @@ class BfcRepository {
     String? imageUrl,
   }) async {
     final now = DateTime.now().toUtc();
-    final raw = await _client.rpc(
-      'merchant_upsert_deal',
-      params: {
-        'p_deal_id': '',
-        'p_title': title,
-        'p_description': description,
-        'p_cover_image_url': imageUrl,
-        'p_image_key': 'DEAL_COMBO',
-        'p_category_id': 'DEALS',
-        'p_merchant_deal_price_pkr': pricePkr,
-        'p_starts_at': now.toIso8601String(),
-        'p_ends_at': now.add(const Duration(days: 14)).toIso8601String(),
-        'p_terms': 'Available while stock lasts in the selected delivery area.',
-        'p_items': [
-          {'product_id': productId, 'size': 'STANDARD', 'quantity': 1},
-        ],
-      },
-    );
+    final raw = await _liveRpc('merchant_upsert_deal', {
+      'p_deal_id': '',
+      'p_title': title,
+      'p_description': description,
+      'p_cover_image_url': imageUrl,
+      'p_image_key': 'DEAL_COMBO',
+      'p_category_id': 'DEALS',
+      'p_merchant_deal_price_pkr': pricePkr,
+      'p_starts_at': now.toIso8601String(),
+      'p_ends_at': now.add(const Duration(days: 14)).toIso8601String(),
+      'p_terms': 'Available while stock lasts in the selected delivery area.',
+      'p_items': [
+        {'product_id': productId, 'size': 'STANDARD', 'quantity': 1},
+      ],
+    });
     final dealId = raw is Map ? '${raw['deal_id'] ?? raw['id'] ?? ''}' : '';
     if (dealId.isNotEmpty && areaId.isNotEmpty) {
       await _rpcOrNull('merchant_set_deal_area', {
@@ -2166,12 +2581,6 @@ class BfcRepository {
       } catch (_) {
         rows = const [];
       }
-    }
-    if (rows.isEmpty) {
-      rows = [
-        for (final row in await _adminFirebaseRows('riders'))
-          if ('${row['id']}' == riderId) row,
-      ];
     }
     if (rows.isEmpty) return null;
     final row = rows.first;
@@ -2225,13 +2634,10 @@ class BfcRepository {
   }) async {
     if (!isConfigured) return;
     try {
-      await _client.rpc(
-        'rider_confirm_access',
-        params: {
-          'p_merchant_id': merchantId.trim(),
-          'p_rider_code': riderCode.trim(),
-        },
-      );
+      await _liveRpc('rider_confirm_access', {
+        'p_merchant_id': merchantId.trim(),
+        'p_rider_code': riderCode.trim(),
+      });
     } catch (error) {
       final message = '$error'.toLowerCase();
       if (message.contains('pgrst202') ||
@@ -2288,25 +2694,22 @@ class BfcRepository {
   }
 
   Future<void> toggleRiderOnline(bool online) async {
-    await _client.rpc(
-      'toggle_rider_online_status',
-      params: {'p_is_online': online},
-    );
+    await _liveRpc('toggle_rider_online_status', {'p_is_online': online});
   }
 
   Future<void> acceptRiderOffer(String offerId) async {
-    await _client.rpc('accept_rider_offer', params: {'p_offer_id': offerId});
+    await _liveRpc('accept_rider_offer', {'p_offer_id': offerId});
   }
 
   Future<void> declineRiderOffer(String offerId) async {
-    await _client.rpc('decline_rider_offer', params: {'p_offer_id': offerId});
+    await _liveRpc('decline_rider_offer', {'p_offer_id': offerId});
   }
 
   Future<void> riderOrderAction(String orderId, String action) async {
-    await _client.rpc(
-      'rider_order_action',
-      params: {'p_order_id': orderId, 'p_action': action},
-    );
+    await _liveRpc('rider_order_action', {
+      'p_order_id': orderId,
+      'p_action': action,
+    });
   }
 
   Future<void> recordCodCollection(
@@ -2315,15 +2718,12 @@ class BfcRepository {
     String outcome = 'FULL',
     String notes = '',
   }) async {
-    await _client.rpc(
-      'rider_record_cod_collection',
-      params: {
-        'p_order_id': orderId,
-        'p_amount_collected_pkr': amountPkr,
-        'p_outcome': outcome,
-        'p_notes': notes,
-      },
-    );
+    await _liveRpc('rider_record_cod_collection', {
+      'p_order_id': orderId,
+      'p_amount_collected_pkr': amountPkr,
+      'p_outcome': outcome,
+      'p_notes': notes,
+    });
   }
 
   Future<List<LocationPromotionDeal>> fetchLocationPromotions(
@@ -2331,27 +2731,20 @@ class BfcRepository {
   ) async {
     if (isConfigured) {
       try {
-        final raw = await _client.rpc(
-          'get_location_promotions',
-          params: {'p_area_id': areaId},
-        );
-        if (raw is List && raw.isNotEmpty) {
+        final raw = await _liveRpc('get_location_promotions', {
+          'p_area_id': areaId,
+        });
+        if (raw is List) {
           return [
             for (final row in raw)
-              if (row is Map)
-                LocationPromotionDeal(
-                  dealId: '${row['deal_id'] ?? row['id'] ?? ''}',
-                  title: '${row['title'] ?? ''}',
-                  subtitle: '${row['subtitle'] ?? ''}',
-                  customerPricePkr:
-                      (row['customer_price_pkr'] as num?)?.toInt() ?? 0,
-                  imageUrl: row['image_url'] as String?,
-                ),
+              if (row is Map) _mapLocationPromotion(row),
           ];
         }
       } catch (_) {
-        // Promotion RPCs are missing until the Supabase schema is applied.
+        // Live catalog offers are filtered separately. Do not reintroduce
+        // the global Firebase offer list as area promotions.
       }
+      return const [];
     }
     final catalog = await FirebaseCatalogRepository().fetchCatalog();
     if (catalog == null) return const [];
@@ -2365,14 +2758,43 @@ class BfcRepository {
           badgeLabel: offer.highlightBadge.isEmpty
               ? 'DEAL'
               : offer.highlightBadge,
+          productIds: [
+            if ((offer.linkedProductId ?? '').trim().isNotEmpty)
+              offer.linkedProductId!.trim(),
+          ],
         ),
     ];
+  }
+
+  LocationPromotionDeal _mapLocationPromotion(Map<dynamic, dynamic> row) {
+    final items = row['items'];
+    return LocationPromotionDeal(
+      dealId: '${row['deal_id'] ?? row['id'] ?? ''}',
+      title: '${row['title'] ?? ''}',
+      subtitle: '${row['subtitle'] ?? row['description'] ?? ''}',
+      customerPricePkr:
+          (row['customer_price_pkr'] as num?)?.toInt() ??
+          (row['customer_deal_price_pkr'] as num?)?.toInt() ??
+          0,
+      imageUrl: () {
+        final value = row['cover_image_url'] ?? row['image_url'];
+        return value is String && value.trim().isNotEmpty ? value : null;
+      }(),
+      badgeLabel: '${row['badge_label'] ?? 'DEAL'}',
+      merchantDisplayLabel: '${row['merchant_display_label'] ?? 'BFC Kitchen'}',
+      productIds: [
+        if (items is List)
+          for (final item in items)
+            if (item is Map && '${item['product_id'] ?? ''}'.trim().isNotEmpty)
+              '${item['product_id']}'.trim(),
+      ],
+    );
   }
 
   Future<List<Map<String, dynamic>>> fetchReviewableMerchants() async {
     if (isConfigured) {
       try {
-        final raw = await _client.rpc('get_reviewable_merchants');
+        final raw = await _liveRpc('get_reviewable_merchants');
         if (raw is List && raw.isNotEmpty) {
           return [
             for (final row in raw)
@@ -2381,7 +2803,7 @@ class BfcRepository {
         }
       } catch (_) {}
     }
-    return _adminFirebaseRows('merchants');
+    return const [];
   }
 
   Future<void> submitCustomerReview({
@@ -2393,24 +2815,21 @@ class BfcRepository {
     if (!isConfigured) {
       throw StateError('SUPABASE_ANON_KEY not configured');
     }
-    await _client.rpc(
-      'submit_customer_review',
-      params: {
-        'p_merchant_id': merchantId,
-        'p_rating': rating,
-        'p_comment': comment,
-        'p_order_id': orderId,
-      },
-    );
+    await _liveRpc('submit_customer_review', {
+      'p_merchant_id': merchantId,
+      'p_rating': rating,
+      'p_comment': comment,
+      'p_order_id': orderId,
+    });
   }
 
   Future<List<Map<String, dynamic>>> fetchMyReviews() async {
     dynamic raw;
     try {
       if (!isConfigured) return const [];
-      raw = await _client.rpc('list_my_customer_reviews');
+      raw = await _liveRpc('list_my_customer_reviews');
     } catch (_) {
-      raw = await _adminFirebaseRows('customer_reviews');
+      raw = const [];
     }
     if (raw is! List) return const [];
     return [
@@ -2426,90 +2845,30 @@ class BfcRepository {
   }) async {
     if (!isConfigured || _client.auth.currentUser == null) return;
     try {
-      await _client.rpc(
-        'register_device_push_token',
-        params: {
-          'p_fcm_token': fcmToken,
-          'p_platform': platform,
-          'p_device_id': deviceId,
-          'p_app_version': '1.0.0',
-        },
-      );
+      await _liveRpc('register_device_push_token', {
+        'p_fcm_token': fcmToken,
+        'p_platform': platform,
+        'p_device_id': deviceId,
+        'p_app_version': '1.0.0',
+      });
     } catch (_) {}
   }
 
   Future<void> deactivateDevicePushToken({String? fcmToken}) async {
     if (!isConfigured || _client.auth.currentUser == null) return;
     try {
-      await _client.rpc(
-        'deactivate_device_push_token',
-        params: {'p_fcm_token': fcmToken},
-      );
+      await _liveRpc('deactivate_device_push_token', {'p_fcm_token': fcmToken});
     } catch (_) {}
   }
 
   Future<dynamic> rpc(String name, [Map<String, dynamic>? params]) async {
     if (isConfigured) {
       try {
-        return await _client.rpc(name, params: params);
+        return await _liveRpc(name, params);
       } catch (_) {
         // Fall through to Firebase when the Supabase RPC is missing.
       }
     }
-    return _adminFirebaseRows(name);
-  }
-
-  Future<List<Map<String, dynamic>>> _adminFirebaseRows(
-    String collection,
-  ) async {
-    final db = _adminDb;
-    if (db == null || _adminUser == null) return const [];
-    try {
-      final snap = await db.collection(collection).limit(100).get();
-      return [
-        for (final doc in snap.docs) {'id': doc.id, ...doc.data()},
-      ];
-    } catch (_) {
-      return const [];
-    }
-  }
-
-  Future<bool> _writeAdminDoc(
-    String collection,
-    String id,
-    Map<String, dynamic> data,
-  ) async {
-    final db = _adminDb;
-    if (db == null || _adminUser == null) return false;
-    try {
-      await db.collection(collection).doc(id).set({
-        ...data,
-        'id': id,
-        'updated_at': DateTime.now().toUtc().toIso8601String(),
-      }, SetOptions(merge: true));
-      return true;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  FirebaseFirestore? get _adminDb {
-    try {
-      return FirebaseFirestore.instanceFor(
-        app: Firebase.app(FirebaseAdminAuth.appName),
-      );
-    } catch (_) {
-      return null;
-    }
-  }
-
-  firebase_auth.User? get _adminUser {
-    try {
-      return firebase_auth.FirebaseAuth.instanceFor(
-        app: Firebase.app(FirebaseAdminAuth.appName),
-      ).currentUser;
-    } catch (_) {
-      return null;
-    }
+    return const <Map<String, dynamic>>[];
   }
 }

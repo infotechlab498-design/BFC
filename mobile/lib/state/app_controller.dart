@@ -2,12 +2,14 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:uuid/uuid.dart';
 
 import '../core/alarm/order_alarm_service.dart';
 import '../core/auth/demo_admin_auth.dart';
 import '../core/config/app_config.dart';
+import '../core/errors/user_facing_error.dart';
 import '../core/location/area_matcher.dart';
+import '../core/payments/checkout_payment_accounts.dart';
+import '../core/payments/checkout_whatsapp.dart';
 import '../core/location/device_location.dart';
 import '../core/firebase/catalog_cache.dart';
 import '../core/firebase/catalog_codec.dart';
@@ -44,8 +46,6 @@ final appControllerProvider = NotifierProvider<AppController, AppState>(
 );
 
 class AppController extends Notifier<AppState> {
-  static const _uuid = Uuid();
-
   BfcRepository get _repo => ref.read(bfcRepositoryProvider);
   FirebaseCatalogRepository get _firebaseCatalog =>
       ref.read(firebaseCatalogProvider);
@@ -55,6 +55,8 @@ class AppController extends Notifier<AppState> {
   StreamSubscription<FastCatalog>? _catalogSub;
   bool _supabaseCatalogApplied = false;
   Future<bool>? _locationCapture;
+  Future<void>? _catalogAreaSync;
+  String? _catalogAreaId;
 
   @override
   AppState build() {
@@ -80,6 +82,9 @@ class AppController extends Notifier<AppState> {
     state = state.copyWith(
       isLive: live || firebaseReady,
       onboardingDone: onboardingDone,
+      notifications: live || firebaseReady
+          ? const []
+          : DemoCatalog.notifications,
       backendStatusLabel: firebaseReady && live
           ? 'Live • Firebase + Supabase'
           : firebaseReady
@@ -106,6 +111,9 @@ class AppController extends Notifier<AppState> {
           await _applyAccount(account, welcome: null);
         }
       } catch (_) {}
+    }
+    if (state.isLive && state.account == null) {
+      state = state.copyWith(notifications: const []);
     }
     await _restoreRiderUnlock();
     state = state.copyWith(sessionReady: true);
@@ -140,43 +148,68 @@ class AppController extends Notifier<AppState> {
       return;
     }
     try {
-      final catalog = await _repo.fetchLiveCatalog(
-        areaId: state.selectedArea?.id,
-      );
-      if (catalog.products.isNotEmpty || catalog.categories.isNotEmpty) {
+      final areaAtFetch = state.selectedArea?.id;
+      final catalog = await _repo.fetchLiveCatalog(areaId: areaAtFetch);
+      final areaNow = state.selectedArea?.id;
+      final areaCatalogAlreadyApplied =
+          areaNow != null &&
+          areaNow == _catalogAreaId &&
+          _supabaseCatalogApplied;
+      if (!areaCatalogAlreadyApplied &&
+          areaNow == areaAtFetch &&
+          (catalog.products.isNotEmpty || catalog.categories.isNotEmpty)) {
         final fast = FastCatalog(
           source: 'supabase',
           categories: catalog.categories,
           products: catalog.products,
-          offers: catalog.offers,
+          offers: areaAtFetch == null
+              ? catalog.offers
+              : _offersAvailableInArea(catalog.offers, catalog.products),
           deliveryAreas: catalog.deliveryAreas,
           relationships: state.relationships,
         );
         _applyFastCatalog(fast, label: 'Live • Firebase + Supabase');
         _supabaseCatalogApplied = true;
-        await CatalogCache.save(fast);
+        _catalogAreaId = areaAtFetch;
+        if (areaAtFetch == null) {
+          await CatalogCache.save(fast);
+        }
       }
       final promotions = await _repo.fetchLocationPromotions(
         state.selectedArea?.id,
       );
-      state = state.copyWith(promotions: promotions);
+      state = state.copyWith(
+        promotions: _promotionsAvailableInArea(promotions, state.products),
+      );
+      await _syncCustomerCatalogForArea();
     } catch (error) {
       state = state.copyWith(
         backendStatusLabel: firebaseReady
             ? 'Live • Firebase catalog'
             : 'Live • Catalog tables unavailable',
-        snackbarMessage: firebaseReady ? null : 'Catalog sync failed: $error',
+        snackbarMessage: firebaseReady
+            ? null
+            : 'Catalog sync failed: ${userFacingError(error)}',
       );
+      await _syncCustomerCatalogForArea();
     }
   }
 
   void _applyFastCatalog(FastCatalog catalog, {required String label}) {
+    final keepAreaCatalog =
+        _catalogAreaId != null &&
+        _supabaseCatalogApplied &&
+        state.selectedArea?.id == _catalogAreaId;
     state = state.copyWith(
       categories: catalog.categories.isEmpty
           ? state.categories
           : catalog.categories,
-      products: catalog.products.isEmpty ? state.products : catalog.products,
-      offers: catalog.offers.isEmpty ? state.offers : catalog.offers,
+      products: keepAreaCatalog || catalog.products.isEmpty
+          ? state.products
+          : catalog.products,
+      offers: keepAreaCatalog || catalog.offers.isEmpty
+          ? state.offers
+          : catalog.offers,
       deliveryAreas: catalog.deliveryAreas.isEmpty
           ? state.deliveryAreas
           : catalog.deliveryAreas,
@@ -187,6 +220,9 @@ class AppController extends Notifier<AppState> {
       backendStatusLabel: label,
       isLive: true,
     );
+    if (state.locationReady) {
+      unawaited(_syncCustomerCatalogForArea());
+    }
   }
 
   String _locationLabelAfterCatalog(List<DeliveryArea> areas) {
@@ -252,6 +288,7 @@ class AppController extends Notifier<AppState> {
         clearSelectedAddressId: true,
         clearLocationError: true,
       );
+      await _syncCustomerCatalogForArea();
       return true;
     } on DeviceLocationException catch (error) {
       state = state.copyWith(
@@ -325,6 +362,106 @@ class AppController extends Notifier<AppState> {
       selectedLocation: nearest?.displayLabel ?? state.selectedLocation,
       clearSelectedAddressId: true,
     );
+    unawaited(_syncCustomerCatalogForArea());
+  }
+
+  Future<void> _syncCustomerCatalogForArea() async {
+    for (var attempt = 0; attempt < 3; attempt++) {
+      final pending = _catalogAreaSync;
+      if (pending != null) {
+        await pending;
+        if (state.selectedArea?.id == _catalogAreaId) return;
+        continue;
+      }
+      final future = _syncCustomerCatalogForAreaBody();
+      _catalogAreaSync = future;
+      try {
+        await future;
+      } finally {
+        if (identical(_catalogAreaSync, future)) _catalogAreaSync = null;
+      }
+      if (state.selectedArea?.id == null ||
+          state.selectedArea?.id == _catalogAreaId) {
+        return;
+      }
+    }
+  }
+
+  Future<void> _syncCustomerCatalogForAreaBody() async {
+    final areaId = state.selectedArea?.id;
+    if (areaId == null || areaId.isEmpty) return;
+    if (areaId == _catalogAreaId && _supabaseCatalogApplied) {
+      final offers = _offersAvailableInArea(state.offers, state.products);
+      final promotions = _promotionsAvailableInArea(
+        state.promotions,
+        state.products,
+      );
+      if (offers.length != state.offers.length ||
+          promotions.length != state.promotions.length) {
+        state = state.copyWith(offers: offers, promotions: promotions);
+      }
+      return;
+    }
+    if (!AppConfig.isSupabaseConfigured && !_repo.isConfigured) return;
+    try {
+      final catalog = await _repo.fetchLiveCatalog(areaId: areaId);
+      if (state.selectedArea?.id != areaId) return;
+      final visibleIds = {for (final product in catalog.products) product.id};
+      final offers = _offersAvailableInArea(catalog.offers, catalog.products);
+      final nextCart = [
+        for (final item in state.cartItems)
+          if (item.isOfferBundle ||
+              item.isMerchantDeal ||
+              visibleIds.contains(item.productId))
+            item,
+      ];
+      final removed = state.cartItems.length - nextCart.length;
+      state = state.copyWith(
+        products: catalog.products,
+        categories: catalog.categories.isEmpty
+            ? state.categories
+            : catalog.categories,
+        offers: offers,
+        deliveryAreas: catalog.deliveryAreas.isEmpty
+            ? state.deliveryAreas
+            : catalog.deliveryAreas,
+        cartItems: nextCart,
+        backendStatusLabel: 'Live • Firebase + Supabase',
+        snackbarMessage: removed > 0
+            ? 'Some items are not available in your area and were removed from the cart.'
+            : null,
+      );
+      _supabaseCatalogApplied = true;
+      _catalogAreaId = areaId;
+      final promotions = await _repo.fetchLocationPromotions(areaId);
+      if (state.selectedArea?.id == areaId) {
+        state = state.copyWith(
+          promotions: _promotionsAvailableInArea(promotions, state.products),
+        );
+      }
+    } catch (_) {
+      // Keep the current catalog if the area refresh fails.
+    }
+  }
+
+  List<SpecialOffer> _offersAvailableInArea(
+    List<SpecialOffer> offers,
+    List<Product> products,
+  ) {
+    return [
+      for (final offer in offers)
+        if (offer.isVisibleFor(products)) offer,
+    ];
+  }
+
+  List<LocationPromotionDeal> _promotionsAvailableInArea(
+    List<LocationPromotionDeal> promotions,
+    List<Product> products,
+  ) {
+    return [
+      for (final deal in promotions)
+        if (deal.isVisibleFor(products)) deal,
+    ];
   }
 
   void finishSplash() {
@@ -340,7 +477,7 @@ class AppController extends Notifier<AppState> {
   }
 
   void showMessage(String message) {
-    state = state.copyWith(snackbarMessage: message);
+    state = state.copyWith(snackbarMessage: userFacingError(message));
   }
 
   void setAuthError(String message) {
@@ -363,6 +500,12 @@ class AppController extends Notifier<AppState> {
     int quantity = 1,
     SelectedProductOptions options = const SelectedProductOptions(),
   }) {
+    if (!product.isAvailable) {
+      state = state.copyWith(
+        snackbarMessage: 'This item is not available in your area.',
+      );
+      return;
+    }
     final resolvedSize = size ?? product.defaultSize;
     final extra = options.extraPricePkr(product.optionConfig);
     final unitPrice =
@@ -570,11 +713,7 @@ class AppController extends Notifier<AppState> {
   }
 
   String _cleanAuthError(Object error) {
-    final raw = '$error';
-    return raw
-        .replaceFirst('Bad state: ', '')
-        .replaceFirst('AuthException: ', '')
-        .replaceFirst('Exception: ', '');
+    return userFacingError(error).replaceFirst('AuthException: ', '');
   }
 
   Future<void> signup({
@@ -723,7 +862,10 @@ class AppController extends Notifier<AppState> {
         );
       }
     } catch (error) {
-      state = state.copyWith(authError: '$error', snackbarMessage: '$error');
+      state = state.copyWith(
+        authError: userFacingError(error),
+        snackbarMessage: userFacingError(error),
+      );
     }
   }
 
@@ -827,6 +969,7 @@ class AppController extends Notifier<AppState> {
       account: account,
       authBusy: false,
       snackbarMessage: welcome,
+      notifications: state.isLive ? const [] : state.notifications,
     );
     unawaited(_push.registerForAccount());
     if (account.role == UserRole.merchant) {
@@ -846,6 +989,10 @@ class AppController extends Notifier<AppState> {
         try {
           accounts = await _repo.fetchPaymentAccounts();
         } catch (_) {}
+        var supportWhatsApp = '';
+        try {
+          supportWhatsApp = await _repo.fetchSupportWhatsAppNumber();
+        } catch (_) {}
         state = state.copyWith(
           addresses: addresses,
           selectedAddressId: addresses.isEmpty
@@ -860,7 +1007,11 @@ class AppController extends Notifier<AppState> {
           orders: orders,
           notifications: notifications,
           loyalty: loyalty,
-          paymentAccounts: accounts,
+          paymentAccounts: checkoutVisiblePaymentAccounts(accounts),
+          supportWhatsAppNumber: supportWhatsApp,
+          selectedPaymentProvider:
+              state.selectedPaymentProvider ??
+              checkoutVisiblePaymentAccounts(accounts).first.providerId,
           selectedPaymentMethod: loyalty?.codEligible == true
               ? state.selectedPaymentMethod
               : 'PREPAID',
@@ -870,9 +1021,13 @@ class AppController extends Notifier<AppState> {
         await refreshMerchant();
       } else if (account.role == UserRole.rider && account.riderId != null) {
         await refreshRider();
+        await refreshNotifications();
       }
     } catch (error) {
-      state = state.copyWith(snackbarMessage: '$error');
+      state = state.copyWith(
+        snackbarMessage: userFacingError(error),
+        notifications: state.isLive ? const [] : state.notifications,
+      );
     }
   }
 
@@ -917,7 +1072,7 @@ class AppController extends Notifier<AppState> {
     if (!state.useCustomDelivery) {
       final located = await captureCustomerLocation();
       if (!located) {
-        showMessage(
+        _blockCheckoutWithWhatsApp(
           state.locationError ?? 'Turn on location before placing this order.',
         );
         return null;
@@ -926,14 +1081,18 @@ class AppController extends Notifier<AppState> {
     final lat = state.deliveryLat;
     final lng = state.deliveryLng;
     if (lat == null || lng == null) {
-      showMessage('Set a delivery location before placing this order.');
+      _blockCheckoutWithWhatsApp(
+        'Set a delivery location before placing this order.',
+      );
       return null;
     }
-    state = state.copyWith(placingOrder: true);
+    state = state.copyWith(placingOrder: true, clearCheckoutRestriction: true);
     try {
       if (_repo.isConfigured) {
         final area = state.selectedArea;
-        if (area == null) throw StateError('Select a delivery area');
+        if (area == null) {
+          throw StateError('Select a delivery area');
+        }
         final validation = await _repo.validateCheckout(
           area: area,
           items: state.cartItems,
@@ -943,9 +1102,13 @@ class AppController extends Notifier<AppState> {
         );
         if (!validation.eligible) {
           throw StateError(
-            validation.message ??
-                validation.reason ??
-                'Checkout is not eligible',
+            checkoutRestrictionMessage(
+              validation: CheckoutValidationLike(
+                eligible: validation.eligible,
+                reason: validation.reason,
+                message: validation.message,
+              ),
+            ),
           );
         }
         final order = await _repo.placeOrder(
@@ -965,75 +1128,85 @@ class AppController extends Notifier<AppState> {
           orders: [order, ...state.orders],
         );
         await _repo.clearCart();
+        unawaited(refreshNotifications());
         return order;
       }
 
-      final order = CustomerOrder(
-        orderId: 'BFC-${1000 + state.orders.length + 1}',
-        createdAtLabel: 'Just now',
-        items: state.cartItems,
-        subtotalPkr: state.cartSubtotal,
-        deliveryFeePkr: state.deliveryFee,
-        discountPkr: 0,
-        totalPkr: state.cartTotal,
-        deliveryAddress: orderLocationAddress(),
-        contactPhone: state.account!.phone,
-        paymentMethod: state.selectedPaymentMethod == 'COD'
-            ? 'Cash on Delivery'
-            : 'Prepaid',
-        status: state.selectedPaymentMethod == 'COD'
-            ? OrderStatus.placed
-            : OrderStatus.awaitingPayment,
-        assignedKitchenLabel: 'BFC Partner Kitchen',
-        estimatedDelivery: '25-35 min',
-        riderName: 'Assigning rider...',
-        riderCode: 'PENDING',
-        dbOrderUuid: _uuid.v4(),
-        paymentStatus: state.selectedPaymentMethod == 'COD'
-            ? 'PENDING'
-            : 'AWAITING_PAYMENT',
-        unpaidRiskFlag: state.selectedPaymentMethod != 'COD',
+      throw StateError(
+        'The order could not be confirmed. Check My Orders before placing it again.',
       );
-      state = state.copyWith(
-        placingOrder: false,
-        cartItems: const [],
-        orders: [order, ...state.orders],
-      );
-      return order;
     } catch (error) {
-      state = state.copyWith(
-        placingOrder: false,
-        snackbarMessage: _checkoutErrorMessage(error),
-      );
+      _blockCheckoutWithWhatsApp(checkoutRestrictionMessage(error: error));
       return null;
     }
   }
 
-  String _checkoutErrorMessage(Object error) {
-    var text = '$error'
-        .replaceFirst('Bad state: ', '')
-        .replaceFirst('PostgrestException(message: ', '');
-    final messageMatch = RegExp(r'message:\s*([^,]+)').firstMatch(text);
-    if (messageMatch != null) {
-      text = messageMatch.group(1)!.trim();
+  void _blockCheckoutWithWhatsApp(String reason) {
+    final message = checkoutRestrictionMessage(error: reason);
+    if (!checkoutFailureNeedsWhatsApp(message)) {
+      state = state.copyWith(placingOrder: false, snackbarMessage: message);
+      return;
     }
-    if (text.contains('NO_ELIGIBLE_MERCHANT')) {
-      return 'No kitchen is linked to this delivery area yet.';
-    }
-    if (text == 'SERVICE_UNAVAILABLE' ||
-        text.contains('Service is currently unavailable in this area')) {
-      return 'No open kitchen can take this order at your location right now.';
-    }
-    return text;
+    state = state.copyWith(placingOrder: false, checkoutRestriction: message);
+  }
+
+  void clearCheckoutRestriction() {
+    state = state.copyWith(clearCheckoutRestriction: true);
+  }
+
+  Future<void> refreshSupportWhatsApp() async {
+    if (!_repo.isConfigured) return;
+    try {
+      final number = await _repo.fetchSupportWhatsAppNumber();
+      state = state.copyWith(supportWhatsAppNumber: number);
+    } catch (_) {}
+  }
+
+  Future<void> refreshPaymentAccounts() async {
+    List<PaymentAccount> accounts = const [];
+    try {
+      accounts = await _repo.fetchPaymentAccounts();
+    } catch (_) {}
+    final visible = checkoutVisiblePaymentAccounts(accounts);
+    final selected = state.selectedPaymentProvider;
+    state = state.copyWith(
+      paymentAccounts: visible,
+      selectedPaymentProvider:
+          selected != null &&
+              visible.any((account) => account.providerId == selected)
+          ? selected
+          : visible.first.providerId,
+    );
   }
 
   Future<void> refreshOrders() async {
     if (!_repo.isConfigured || state.account?.role != UserRole.customer) return;
     try {
       state = state.copyWith(orders: await _repo.fetchMyOrders());
+      await refreshNotifications();
     } catch (error) {
-      showMessage('$error');
+      showMessage(userFacingError(error));
     }
+  }
+
+  Future<void> refreshNotifications() async {
+    final role = state.account?.role;
+    if (!_repo.isConfigured || role == null || role == UserRole.superAdmin) {
+      return;
+    }
+    try {
+      state = state.copyWith(notifications: await _repo.fetchNotifications());
+    } catch (_) {}
+  }
+
+  Future<void> refreshMerchantLiveOrders() async {
+    final merchantId = state.account?.merchantId;
+    if (!_repo.isConfigured || merchantId == null) return;
+    try {
+      final profile = await _repo.fetchMerchantProfile(merchantId);
+      final orders = await _repo.fetchMerchantOrders(merchantId);
+      state = state.copyWith(merchantProfile: profile, merchantOrders: orders);
+    } catch (_) {}
   }
 
   Future<void> refreshMerchant() async {
@@ -1072,6 +1245,10 @@ class AppController extends Notifier<AppState> {
       try {
         instructions = await _repo.fetchMerchantInstructions();
       } catch (_) {}
+      List<AppNotification> notifications = state.notifications;
+      try {
+        notifications = await _repo.fetchNotifications();
+      } catch (_) {}
       state = state.copyWith(
         merchantProfile: profile,
         merchantOrders: orders,
@@ -1082,9 +1259,10 @@ class AppController extends Notifier<AppState> {
         merchantAreas: areas,
         merchantPayouts: payouts,
         merchantInstructions: instructions,
+        notifications: notifications,
       );
     } catch (error) {
-      showMessage('$error');
+      showMessage(userFacingError(error));
     }
   }
 
@@ -1100,7 +1278,7 @@ class AppController extends Notifier<AppState> {
       await _repo.merchantOrderAction(orderUuid, action);
       await refreshMerchant();
     } catch (error) {
-      showMessage('$error');
+      showMessage(userFacingError(error));
     }
   }
 
@@ -1109,7 +1287,7 @@ class AppController extends Notifier<AppState> {
     try {
       return await _repo.fetchMerchantAvailabilityState();
     } catch (error) {
-      showMessage('$error');
+      showMessage(userFacingError(error));
       return const {};
     }
   }
@@ -1129,7 +1307,7 @@ class AppController extends Notifier<AppState> {
       showMessage('Weekly schedule saved');
       return true;
     } catch (error) {
-      showMessage('$error');
+      showMessage(userFacingError(error));
       return false;
     }
   }
@@ -1145,7 +1323,7 @@ class AppController extends Notifier<AppState> {
       await _repo.setMerchantAcceptingOrders(accepting);
       await refreshMerchant();
     } catch (error) {
-      showMessage('$error');
+      showMessage(userFacingError(error));
     }
   }
 
@@ -1167,8 +1345,9 @@ class AppController extends Notifier<AppState> {
         riderOffers: await _repo.fetchRiderOffers(),
         riderOrders: await _repo.fetchRiderOrders(riderId),
       );
+      await refreshNotifications();
     } catch (error) {
-      showMessage('$error');
+      showMessage(userFacingError(error));
     }
   }
 
@@ -1208,7 +1387,7 @@ class AppController extends Notifier<AppState> {
       await refreshRider();
       return null;
     } catch (error) {
-      return '$error'.replaceFirst('Exception: ', '');
+      return userFacingError(error);
     }
   }
 
@@ -1226,7 +1405,7 @@ class AppController extends Notifier<AppState> {
       await _repo.toggleRiderOnline(online);
       await refreshRider();
     } catch (error) {
-      showMessage('$error');
+      showMessage(userFacingError(error));
     }
   }
 
@@ -1241,7 +1420,7 @@ class AppController extends Notifier<AppState> {
       await _repo.acceptRiderOffer(offerId);
       await refreshRider();
     } catch (error) {
-      showMessage('$error');
+      showMessage(userFacingError(error));
     }
   }
 
@@ -1256,7 +1435,7 @@ class AppController extends Notifier<AppState> {
       await _repo.declineRiderOffer(offerId);
       await refreshRider();
     } catch (error) {
-      showMessage('$error');
+      showMessage(userFacingError(error));
     }
   }
 
@@ -1265,7 +1444,7 @@ class AppController extends Notifier<AppState> {
       await _repo.riderOrderAction(orderUuid, action);
       await refreshRider();
     } catch (error) {
-      showMessage('$error');
+      showMessage(userFacingError(error));
     }
   }
 
@@ -1284,7 +1463,7 @@ class AppController extends Notifier<AppState> {
       );
       await refreshRider();
     } catch (error) {
-      showMessage('$error');
+      showMessage(userFacingError(error));
     }
   }
 
@@ -1324,7 +1503,7 @@ class AppController extends Notifier<AppState> {
         );
       }
     } catch (error) {
-      showMessage('$error');
+      showMessage(userFacingError(error));
     }
   }
 
@@ -1343,7 +1522,7 @@ class AppController extends Notifier<AppState> {
             : next.first.id,
       );
     } catch (error) {
-      showMessage('$error');
+      showMessage(userFacingError(error));
     }
   }
 
@@ -1370,7 +1549,7 @@ class AppController extends Notifier<AppState> {
         ],
       );
     } catch (error) {
-      showMessage('$error');
+      showMessage(userFacingError(error));
     }
   }
 
@@ -1410,7 +1589,7 @@ class AppController extends Notifier<AppState> {
         );
       }
     } catch (error) {
-      showMessage('$error');
+      showMessage(userFacingError(error));
     }
   }
 
@@ -1436,7 +1615,7 @@ class AppController extends Notifier<AppState> {
         showMessage('Supply prices submitted for Super Admin review.');
       }
     } catch (error) {
-      showMessage('$error');
+      showMessage(userFacingError(error));
     }
   }
 
@@ -1456,7 +1635,7 @@ class AppController extends Notifier<AppState> {
       }
       showMessage('Feedback response saved');
     } catch (error) {
-      showMessage('$error');
+      showMessage(userFacingError(error));
     }
   }
 
@@ -1545,17 +1724,27 @@ class AppController extends Notifier<AppState> {
   }
 
   Future<void> submitPaymentProof(String orderUuid) async {
+    if (state.paymentTxnRef.trim().isEmpty) {
+      showMessage(
+        'Enter the transaction ID, or send the payment screenshot on WhatsApp.',
+      );
+      return;
+    }
     try {
       await _repo.submitPaymentProof(
         orderId: orderUuid,
-        providerId: state.selectedPaymentProvider ?? '',
+        providerId: () {
+          final selected = (state.selectedPaymentProvider ?? '').trim();
+          return selected.isEmpty ? 'JAZZCASH' : selected;
+        }(),
         txnRef: state.paymentTxnRef,
         evidencePath: state.paymentEvidencePath,
       );
       showMessage('Payment proof submitted for verification');
       await refreshOrders();
+      await refreshNotifications();
     } catch (error) {
-      showMessage('$error');
+      showMessage(userFacingError(error));
     }
   }
 
@@ -1579,7 +1768,7 @@ class AppController extends Notifier<AppState> {
         );
       }
     } catch (error) {
-      showMessage('$error');
+      showMessage(userFacingError(error));
     }
   }
 }

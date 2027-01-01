@@ -516,6 +516,24 @@ class SpecialOffer {
   final int minOrderPkr;
   final String? linkedProductId;
 
+  bool isVisibleFor(Iterable<Product> products) {
+    final visible = [
+      for (final product in products)
+        if (product.isAvailable) product,
+    ];
+    final linked = (linkedProductId ?? '').trim();
+    if (linked.isNotEmpty) {
+      return visible.any((product) => product.id == linked);
+    }
+    final haystack = title.toLowerCase();
+    if (visible.any((product) => haystack.contains(product.name.toLowerCase()))) {
+      return true;
+    }
+    return !haystack.contains('pizza') &&
+        !haystack.contains('burger') &&
+        !haystack.contains('deal');
+  }
+
   int get savingsPkr {
     final savings = originalPricePkr - discountedPricePkr;
     return savings < 0 ? 0 : savings;
@@ -645,6 +663,13 @@ class CustomerOrder {
     this.unpaidRiskFlag = false,
     this.unpaidRiskLabel,
     this.provisionalMerchantWarning,
+    this.customerName = '',
+    this.deliveryInstructions = '',
+    this.areaName = '',
+    this.paymentReference = '',
+    this.hasPaymentProof = false,
+    this.riderPhone = '',
+    this.statusHistory = const [],
   });
 
   final String orderId;
@@ -668,6 +693,13 @@ class CustomerOrder {
   final bool unpaidRiskFlag;
   final String? unpaidRiskLabel;
   final String? provisionalMerchantWarning;
+  final String customerName;
+  final String deliveryInstructions;
+  final String areaName;
+  final String paymentReference;
+  final bool hasPaymentProof;
+  final String riderPhone;
+  final List<Map<String, dynamic>> statusHistory;
 
   bool get isActive => !status.isTerminal;
   bool get canChatWithRider =>
@@ -932,6 +964,7 @@ class LocationPromotionDeal {
     this.imageUrl,
     this.badgeLabel = 'DEAL',
     this.merchantDisplayLabel = 'BFC Kitchen',
+    this.productIds = const [],
   });
 
   final String dealId;
@@ -941,9 +974,29 @@ class LocationPromotionDeal {
   final String? imageUrl;
   final String badgeLabel;
   final String merchantDisplayLabel;
+  final List<String> productIds;
 
   int get customerDealPricePkr => customerPricePkr;
   String? get coverImageUrl => imageUrl;
+
+  bool isVisibleFor(Iterable<Product> products) {
+    final visible = [
+      for (final product in products)
+        if (product.isAvailable) product,
+    ];
+    if (productIds.isNotEmpty) {
+      return productIds.every(
+        (id) => visible.any((product) => product.id == id),
+      );
+    }
+    final haystack = title.toLowerCase();
+    if (visible.any((product) => haystack.contains(product.name.toLowerCase()))) {
+      return true;
+    }
+    return !haystack.contains('pizza') &&
+        !haystack.contains('burger') &&
+        !haystack.contains('deal');
+  }
 }
 
 class MerchantDeal {

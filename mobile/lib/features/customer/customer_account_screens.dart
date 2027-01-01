@@ -8,10 +8,15 @@ import '../../core/location/place_search.dart';
 import '../../core/theme/bfc_colors.dart';
 import '../../core/theme/bfc_responsive.dart';
 import '../../core/utils/formatters.dart';
+import '../../core/widgets/bfc_adaptive.dart';
 import '../../core/widgets/bfc_common_components.dart';
 import '../../domain/models/bfc_models.dart';
 import '../../state/app_controller.dart';
+import '../../state/app_state.dart';
+import 'checkout_wallet_options.dart';
+import 'checkout_whatsapp_dialog.dart';
 import 'order_chat_dialog.dart';
+import 'prepaid_payment_proof_card.dart';
 
 class CheckoutScreen extends ConsumerStatefulWidget {
   const CheckoutScreen({super.key});
@@ -45,9 +50,12 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
     _search = TextEditingController(
       text: state.useCustomDelivery ? state.customDeliveryLabel : '',
     );
-    Future.microtask(
-      () => ref.read(appControllerProvider.notifier).useCurrentGpsDelivery(),
-    );
+    Future.microtask(() {
+      final controller = ref.read(appControllerProvider.notifier);
+      controller.useCurrentGpsDelivery();
+      controller.refreshSupportWhatsApp();
+      controller.refreshPaymentAccounts();
+    });
   }
 
   @override
@@ -82,7 +90,11 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
   Future<void> _runSearch(String value) async {
     try {
       final city = ref.read(appControllerProvider).selectedArea?.city ?? '';
-      final results = await _placeSearch.suggest(value, city: city);
+      final results = await _placeSearch.suggest(
+        value,
+        city: city,
+        hint: _landmark.text,
+      );
       if (!mounted || _search.text.trim() != value.trim()) return;
       setState(() {
         _suggestions = results;
@@ -94,7 +106,7 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
       setState(() {
         _searching = false;
         _suggestions = const [];
-        _searchError = '$error'.replaceFirst('Bad state: ', '');
+        _searchError = friendlyPlaceSearchError(error);
       });
     }
   }
@@ -117,10 +129,27 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(appControllerProvider);
-    final resp = BfcResponsive.of(MediaQuery.sizeOf(context).width);
+    final resp = BfcResponsive.fromContext(context);
     final loyalty = state.loyalty;
     final codEligible = loyalty?.codEligible == true;
     final isCodSelected = state.selectedPaymentMethod == 'COD' && codEligible;
+    ref.listen(appControllerProvider, (previous, next) {
+      final reason = next.checkoutRestriction;
+      if (reason == null || reason == previous?.checkoutRestriction) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!context.mounted) return;
+        showCheckoutWhatsAppDialog(
+          context: context,
+          state: next,
+          reason: reason,
+          deliveryAddress: ref
+              .read(appControllerProvider.notifier)
+              .orderLocationAddress(),
+          whatsAppNumber: next.supportWhatsAppNumber,
+        );
+        ref.read(appControllerProvider.notifier).clearCheckoutRestriction();
+      });
+    });
 
     return Scaffold(
       backgroundColor: BfcColors.background,
@@ -128,9 +157,70 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
         children: [
           BfcTopAppBar(title: 'Checkout', onBack: () => context.pop()),
           Expanded(
-            child: ListView(
-              padding: EdgeInsets.all(resp.horizontalPadding),
+            child: BfcPageConstraint(
+              maxWidth: resp.useTwoPane ? 1120 : resp.contentMaxWidth,
+              child: ListView(
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              padding: EdgeInsets.fromLTRB(
+                resp.horizontalPadding,
+                resp.horizontalPadding,
+                resp.horizontalPadding,
+                resp.horizontalPadding +
+                    MediaQuery.viewInsetsOf(context).bottom,
+              ),
               children: [
+                _checkoutForm(context, ref, state, loyalty, codEligible, isCodSelected),
+                const SizedBox(height: 10),
+                _checkoutSummary(state),
+              ],
+            ),
+            ),
+          ),
+          Material(
+            elevation: 10,
+            color: BfcColors.white,
+            child: SafeArea(
+              top: false,
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(
+                  resp.horizontalPadding,
+                  8,
+                  resp.horizontalPadding,
+                  8,
+                ),
+                child: BfcPrimaryButton(
+                  text: state.placingOrder
+                      ? 'Placing order…'
+                      : 'Place Order • ${formatPkr(state.cartTotal)}',
+                  enabled: !state.placingOrder,
+                  showArrow: true,
+                  onClick: () async {
+                    final order = await ref
+                        .read(appControllerProvider.notifier)
+                        .placeOrder();
+                    if (order != null && context.mounted) {
+                      context.go('/order/${order.orderId}');
+                    }
+                  },
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _checkoutForm(
+    BuildContext context,
+    WidgetRef ref,
+    AppState state,
+    LoyaltySummary? loyalty,
+    bool codEligible,
+    bool isCodSelected,
+  ) {
+    return Column(
+      children: [
                 _card(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -371,27 +461,9 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
                       ),
                       if (!isCodSelected) ...[
                         const SizedBox(height: 10),
-                        RadioGroup<String>(
-                          groupValue: state.selectedPaymentProvider,
-                          onChanged: (value) {
-                            if (value != null) {
-                              ref
-                                  .read(appControllerProvider.notifier)
-                                  .selectPaymentProvider(value);
-                            }
-                          },
-                          child: Column(
-                            children: [
-                              for (final account in state.paymentAccounts)
-                                RadioListTile<String>(
-                                  value: account.providerId,
-                                  title: Text(account.displayTitle),
-                                  subtitle: Text(
-                                    '${account.accountTitle} ${account.accountNumber}',
-                                  ),
-                                ),
-                            ],
-                          ),
+                        CheckoutWalletOptions(
+                          accounts: state.paymentAccounts,
+                          selectedProvider: state.selectedPaymentProvider,
                         ),
                       ],
                       const SizedBox(height: 8),
@@ -448,109 +520,77 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
                     ],
                   ),
                 ),
-                const SizedBox(height: 10),
-                _card(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Order Summary (${state.cartCount} items)',
-                        style: const TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      for (final item in state.cartItems)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 4),
-                          child: Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  item.isOfferBundle
-                                      ? '${item.quantity}× ${item.name} (Bundle)'
-                                      : item.isMerchantDeal
-                                      ? '${item.quantity}× ${item.name} (Deal)'
-                                      : '${item.quantity}× ${item.name} (${item.optionDisplayLabel})',
-                                ),
-                              ),
-                              Text(
-                                formatPkr(item.lineTotalPkr),
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      const Divider(),
-                      _sumRow('Subtotal', formatPkr(state.cartSubtotal)),
-                      _sumRow(
-                        'Delivery Fee',
-                        state.deliveryFee == 0
-                            ? 'FREE'
-                            : formatPkr(state.deliveryFee),
-                        color: state.deliveryFee == 0
-                            ? BfcColors.success
-                            : BfcColors.charcoal,
-                      ),
-                      const Divider(),
-                      Row(
-                        children: [
-                          const Text(
-                            'Total Payable',
-                            style: TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          const Spacer(),
-                          Text(
-                            formatPkr(state.cartTotal),
-                            style: const TextStyle(
-                              fontSize: 22,
-                              color: BfcColors.red,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ],
+      ],
+    );
+  }
+
+  Widget _checkoutSummary(AppState state) {
+    return _card(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Order Summary (${state.cartCount} items)',
+            style: const TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.w700,
             ),
           ),
-          Material(
-            elevation: 10,
-            color: BfcColors.white,
-            child: SafeArea(
-              top: false,
-              child: Padding(
-                padding: EdgeInsets.fromLTRB(
-                  resp.horizontalPadding,
-                  8,
-                  resp.horizontalPadding,
-                  8,
-                ),
-                child: BfcPrimaryButton(
-                  text: state.placingOrder
-                      ? 'Placing order…'
-                      : 'Place Order • ${formatPkr(state.cartTotal)}',
-                  enabled: !state.placingOrder,
-                  showArrow: true,
-                  onClick: () async {
-                    final order = await ref
-                        .read(appControllerProvider.notifier)
-                        .placeOrder();
-                    if (order != null && context.mounted) {
-                      context.go('/order/${order.orderId}');
-                    }
-                  },
-                ),
+          const SizedBox(height: 8),
+          for (final item in state.cartItems)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      item.isOfferBundle
+                          ? '${item.quantity}× ${item.name} (Bundle)'
+                          : item.isMerchantDeal
+                          ? '${item.quantity}× ${item.name} (Deal)'
+                          : '${item.quantity}× ${item.name} (${item.optionDisplayLabel})',
+                    ),
+                  ),
+                  Text(
+                    formatPkr(item.lineTotalPkr),
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
               ),
             ),
+          const Divider(),
+          _sumRow('Subtotal', formatPkr(state.cartSubtotal)),
+          _sumRow(
+            'Delivery Fee',
+            state.deliveryFee == 0
+                ? 'FREE'
+                : formatPkr(state.deliveryFee),
+            color: state.deliveryFee == 0
+                ? BfcColors.success
+                : BfcColors.charcoal,
+          ),
+          const Divider(),
+          Row(
+            children: [
+              const Text(
+                'Total Payable',
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const Spacer(),
+              Text(
+                formatPkr(state.cartTotal),
+                style: const TextStyle(
+                  fontSize: 22,
+                  color: BfcColors.red,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ],
           ),
         ],
       ),
@@ -666,7 +706,7 @@ class _OrdersScreenState extends ConsumerState<OrdersScreen> {
     final filtered = orders
         .where((order) => _showActive ? order.isActive : !order.isActive)
         .toList();
-    final resp = BfcResponsive.of(MediaQuery.sizeOf(context).width);
+    final resp = BfcResponsive.fromContext(context);
     return ColoredBox(
       color: BfcColors.background,
       child: Column(
@@ -720,7 +760,8 @@ class _OrdersScreenState extends ConsumerState<OrdersScreen> {
             ),
           ),
           Expanded(
-            child: filtered.isEmpty
+            child: BfcPageConstraint(
+              child: filtered.isEmpty
                 ? Center(
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
@@ -843,6 +884,7 @@ class _OrdersScreenState extends ConsumerState<OrdersScreen> {
                       );
                     },
                   ),
+            ),
           ),
         ],
       ),
@@ -891,7 +933,8 @@ class _ConfirmationView extends ConsumerWidget {
     final awaitingApproval = order.status == OrderStatus.awaitingAdminApproval;
     return Scaffold(
       backgroundColor: BfcColors.white,
-      body: ListView(
+      body: BfcPageConstraint(
+        child: ListView(
         padding: const EdgeInsets.all(16),
         children: [
           const SizedBox(height: 12),
@@ -1018,7 +1061,7 @@ class _ConfirmationView extends ConsumerWidget {
           ),
           if (order.isWaitingForPaymentVerification) ...[
             const SizedBox(height: 12),
-            _PrepaidProofCard(order: order, state: state),
+            PrepaidPaymentProofCard(order: order, state: state),
           ],
           const SizedBox(height: 12),
           BfcPrimaryButton(
@@ -1068,6 +1111,7 @@ class _ConfirmationView extends ConsumerWidget {
             ),
           ),
         ],
+        ),
       ),
     );
   }
@@ -1091,11 +1135,14 @@ class _TrackingView extends ConsumerWidget {
             onBack: () => context.pop(),
           ),
           Expanded(
-            child: ListView(
+            child: BfcPageConstraint(
+              child: ListView(
               padding: const EdgeInsets.all(16),
               children: [
                 Container(
-                  height: 156,
+                  height: BfcResponsive.fromContext(context).isShort
+                      ? 110
+                      : 156,
                   decoration: BoxDecoration(
                     color: const Color(0xFFEFF3F6),
                     borderRadius: BorderRadius.circular(18),
@@ -1246,7 +1293,7 @@ class _TrackingView extends ConsumerWidget {
                 ),
                 if (order.isWaitingForPaymentVerification) ...[
                   const SizedBox(height: 10),
-                  _PrepaidProofCard(order: order, state: state),
+                  PrepaidPaymentProofCard(order: order, state: state),
                 ] else if (order.unpaidRiskFlag) ...[
                   const SizedBox(height: 10),
                   Container(
@@ -1361,78 +1408,7 @@ class _TrackingView extends ConsumerWidget {
                 ),
               ],
             ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _PrepaidProofCard extends ConsumerWidget {
-  const _PrepaidProofCard({required this.order, required this.state});
-
-  final CustomerOrder order;
-  final dynamic state;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: BfcColors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: BfcColors.border),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text(
-            'UNPAID — PAYMENT NOT VERIFIED',
-            style: TextStyle(
-              color: BfcColors.orange,
-              fontWeight: FontWeight.w800,
             ),
-          ),
-          const Text(
-            'DO NOT PREPARE OR DISPATCH — WAITING FOR PAYMENT VERIFICATION',
-          ),
-          const SizedBox(height: 8),
-          RadioGroup<String>(
-            groupValue: state.selectedPaymentProvider,
-            onChanged: (value) {
-              if (value != null) {
-                ref
-                    .read(appControllerProvider.notifier)
-                    .selectPaymentProvider(value);
-              }
-            },
-            child: Column(
-              children: [
-                for (final account in state.paymentAccounts)
-                  RadioListTile<String>(
-                    value: account.providerId,
-                    title: Text(account.displayTitle),
-                    subtitle: Text(
-                      '${account.accountTitle} ${account.accountNumber}',
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          TextField(
-            decoration: const InputDecoration(
-              labelText: 'Transaction reference',
-            ),
-            onChanged: ref.read(appControllerProvider.notifier).updateTxnRef,
-          ),
-          const SizedBox(height: 8),
-          FilledButton(
-            onPressed: order.dbOrderUuid == null
-                ? null
-                : () => ref
-                      .read(appControllerProvider.notifier)
-                      .submitPaymentProof(order.dbOrderUuid!),
-            child: const Text('Submit payment proof'),
           ),
         ],
       ),
@@ -1498,14 +1474,15 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   Widget build(BuildContext context) {
     final state = ref.watch(appControllerProvider);
     final account = state.account;
-    final resp = BfcResponsive.of(MediaQuery.sizeOf(context).width);
+    final resp = BfcResponsive.fromContext(context);
     return ColoredBox(
       color: BfcColors.background,
       child: Column(
         children: [
           BfcTopAppBar(title: 'Profile', onBack: () => context.go('/home')),
           Expanded(
-            child: ListView(
+            child: BfcPageConstraint(
+              child: ListView(
               padding: EdgeInsets.all(resp.horizontalPadding),
               children: [
                 Container(
@@ -1681,19 +1658,12 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                       _ProfileRow(
                         icon: Icons.help_outline,
                         title: 'Help & Support',
-                        subtitle: 'support@bfcpak.com • BFCpak.com',
+                        subtitle: 'Contact BFC support',
                         onTap: () => ref
                             .read(appControllerProvider.notifier)
                             .showMessage(
-                              'Support: support@bfcpak.com • BFCpak.com',
+                              'Support: contact BFC Super Admin',
                             ),
-                      ),
-                      const Divider(height: 1),
-                      _ProfileRow(
-                        icon: Icons.architecture,
-                        title: 'Backend & Blueprint Info',
-                        subtitle: state.backendStatusLabel,
-                        onTap: _showBlueprint,
                       ),
                     ],
                   ),
@@ -1710,7 +1680,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                       icon: Icons.storefront,
                       title: 'Become a Partner Kitchen',
                       subtitle: state.onboardingRequests.isEmpty
-                          ? 'Apply to join BFCpak.com as a merchant'
+                          ? 'Apply to join as a merchant'
                           : 'Latest: ${state.onboardingRequests.first.kitchenName} (${state.onboardingRequests.first.status})',
                       onTap: () => context.push('/merchant/register'),
                     ),
@@ -1732,6 +1702,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                   ),
                 ],
               ],
+            ),
             ),
           ),
         ],
@@ -1796,7 +1767,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
             return AlertDialog(
               title: const Text('Saved Addresses'),
               content: SizedBox(
-                width: 360,
+                width: BfcResponsive.clampDialogWidth(context, 360),
                 child: SingleChildScrollView(
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
@@ -1870,23 +1841,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     );
   }
 
-  void _showBlueprint() {
-    showDialog<void>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('BFC Prototype & Flutter Blueprint'),
-        content: const Text(
-          'This Flutter app uses Firebase (bfc-pk-app) for instant visitor catalog, local cache, and push updates, and Supabase (cweyhahqcggeeujvxbwd) for Auth, cart sync, orders, and role-based routing (Customer, Merchant & Rider).\n\nThe menu appears immediately from cache or the Firebase public catalog, then refreshes from Supabase when live tables are available. Super Admin controls stay on a separate protected dashboard. No merchant supply prices are ever exposed to customers.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Close'),
-          ),
-        ],
-      ),
-    );
-  }
 }
 
 class _ProfileRow extends StatelessWidget {
@@ -2023,7 +1977,8 @@ class _ReviewsScreenState extends ConsumerState<ReviewsScreen> {
             )
           else
             Expanded(
-              child: ListView(
+              child: BfcPageConstraint(
+                child: ListView(
                 padding: const EdgeInsets.all(16),
                 children: [
                   Container(
@@ -2137,6 +2092,7 @@ class _ReviewsScreenState extends ConsumerState<ReviewsScreen> {
                       ),
                 ],
               ),
+              ),
             ),
         ],
       ),
@@ -2144,11 +2100,67 @@ class _ReviewsScreenState extends ConsumerState<ReviewsScreen> {
   }
 }
 
-class NotificationsScreen extends ConsumerWidget {
+class NotificationsScreen extends ConsumerStatefulWidget {
   const NotificationsScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<NotificationsScreen> createState() =>
+      _NotificationsScreenState();
+}
+
+class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
+  @override
+  void initState() {
+    super.initState();
+    Future.microtask(() async {
+      final controller = ref.read(appControllerProvider.notifier);
+      final role = ref.read(appControllerProvider).account?.role;
+      await controller.refreshNotifications();
+      if (role == UserRole.customer) {
+        await controller.refreshOrders();
+      } else if (role == UserRole.merchant) {
+        await controller.refreshMerchant();
+      } else if (role == UserRole.rider) {
+        await controller.refreshRider();
+      }
+    });
+  }
+
+  Future<void> _openNotification(AppNotification item) async {
+    final related = (item.relatedOrderId ?? '').trim();
+    final code = (item.actionOrderCode ?? '').trim();
+    if (related.isEmpty && code.isEmpty) return;
+    final state = ref.read(appControllerProvider);
+    final orders = [
+      ...state.orders,
+      ...state.merchantOrders,
+      ...state.riderOrders,
+    ];
+    for (final order in orders) {
+      if (order.orderId == code ||
+          order.orderId == related ||
+          order.dbOrderUuid == related) {
+        if (context.mounted) {
+          if (state.account?.role == UserRole.merchant) {
+            context.go('/merchant');
+          } else if (state.account?.role == UserRole.rider) {
+            context.go('/rider');
+          } else {
+            context.push('/order/${order.orderId}');
+          }
+        }
+        return;
+      }
+    }
+    if (code.isNotEmpty &&
+        context.mounted &&
+        state.account?.role == UserRole.customer) {
+      context.push('/order/$code');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final notifications = ref.watch(appControllerProvider).notifications;
     return Scaffold(
       backgroundColor: BfcColors.background,
@@ -2165,37 +2177,50 @@ class NotificationsScreen extends ConsumerWidget {
             ),
           ),
           Expanded(
-            child: ListView(
-              padding: const EdgeInsets.all(16),
-              children: [
-                for (final item in notifications)
-                  Container(
-                    margin: const EdgeInsets.only(bottom: 10),
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: BfcColors.white,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: BfcColors.border),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          item.title,
-                          style: const TextStyle(fontWeight: FontWeight.w700),
-                        ),
-                        Text(item.body),
-                        Text(
-                          item.timeAgo,
-                          style: const TextStyle(
-                            fontSize: 11,
-                            color: BfcColors.orange,
+            child: BfcPageConstraint(
+              child: notifications.isEmpty
+                ? const Center(child: Text('No notifications yet.'))
+                : ListView(
+                    padding: const EdgeInsets.all(16),
+                    children: [
+                      for (final item in notifications)
+                        InkWell(
+                          onTap: () => _openNotification(item),
+                          child: Container(
+                            margin: const EdgeInsets.only(bottom: 10),
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: BfcColors.white,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: item.isUnread
+                                    ? BfcColors.red
+                                    : BfcColors.border,
+                              ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  item.title,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                Text(item.body),
+                                Text(
+                                  item.timeAgo,
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    color: BfcColors.orange,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
-                      ],
-                    ),
+                    ],
                   ),
-              ],
             ),
           ),
         ],

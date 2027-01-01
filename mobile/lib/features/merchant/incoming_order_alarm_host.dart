@@ -19,7 +19,8 @@ class IncomingOrderAlarmHost extends ConsumerStatefulWidget {
       _IncomingOrderAlarmHostState();
 }
 
-class _IncomingOrderAlarmHostState extends ConsumerState<IncomingOrderAlarmHost> {
+class _IncomingOrderAlarmHostState
+    extends ConsumerState<IncomingOrderAlarmHost> {
   Timer? _poll;
   String? _ringingOrderId;
   bool _dialogOpen = false;
@@ -32,7 +33,9 @@ class _IncomingOrderAlarmHostState extends ConsumerState<IncomingOrderAlarmHost>
       await _evaluate();
     });
     _poll = Timer.periodic(const Duration(seconds: 4), (_) {
-      unawaited(ref.read(appControllerProvider.notifier).refreshMerchant());
+      unawaited(
+        ref.read(appControllerProvider.notifier).refreshMerchantLiveOrders(),
+      );
     });
   }
 
@@ -99,7 +102,8 @@ class _IncomingOrderAlarmHostState extends ConsumerState<IncomingOrderAlarmHost>
           canPop: false,
           child: AlertDialog(
             title: Text('Incoming Order #${alarm.orderCode}'),
-            content: Column(
+            content: SingleChildScrollView(
+              child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -120,13 +124,16 @@ class _IncomingOrderAlarmHostState extends ConsumerState<IncomingOrderAlarmHost>
                 ),
               ],
             ),
+            ),
             actions: [
               TextButton(
-                onPressed: () => _resolve(dialogContext, alarm.orderUuid, 'REJECT'),
+                onPressed: () =>
+                    _resolve(dialogContext, alarm.orderUuid, 'REJECT'),
                 child: const Text('Reject Order'),
               ),
               FilledButton(
-                onPressed: () => _resolve(dialogContext, alarm.orderUuid, 'ACCEPT'),
+                onPressed: () =>
+                    _resolve(dialogContext, alarm.orderUuid, 'ACCEPT'),
                 child: const Text('Accept Order'),
               ),
             ],
@@ -145,10 +152,9 @@ class _IncomingOrderAlarmHostState extends ConsumerState<IncomingOrderAlarmHost>
     await OrderAlarmService.instance.stop();
     if (dialogContext.mounted) Navigator.of(dialogContext).pop();
     if (orderUuid.isEmpty || orderUuid == 'TEST') return;
-    await ref.read(appControllerProvider.notifier).merchantAction(
-      orderUuid,
-      action,
-    );
+    await ref
+        .read(appControllerProvider.notifier)
+        .merchantAction(orderUuid, action);
   }
 
   @override

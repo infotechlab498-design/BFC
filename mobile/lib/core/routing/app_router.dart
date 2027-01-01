@@ -13,8 +13,10 @@ import '../../features/customer/customer_shell.dart';
 import '../../features/customer/location_gate_screen.dart';
 import '../../features/merchant/create_deal_screen.dart';
 import '../../features/merchant/deal_form_layout.dart';
+import '../../features/merchant/incoming_order_alarm_host.dart';
 import '../../features/merchant/merchant_availability_screen.dart';
 import '../../features/merchant/merchant_dashboard_screen.dart';
+import '../../features/merchant/merchant_order_details_screen.dart';
 import '../../features/merchant/merchant_deal_areas_screen.dart';
 import '../../features/merchant/merchant_register_screen.dart';
 import '../../features/rider/rider_dashboard_screen.dart';
@@ -83,7 +85,14 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(path: '/checkout', builder: (_, _) => const CheckoutScreen()),
       GoRoute(
         path: '/notifications',
-        builder: (_, _) => const NotificationsScreen(),
+        builder: (_, _) {
+          final role = ref.read(appControllerProvider).account?.role;
+          const screen = NotificationsScreen();
+          if (role == UserRole.merchant) {
+            return const IncomingOrderAlarmHost(child: screen);
+          }
+          return screen;
+        },
       ),
       GoRoute(path: '/reviews', builder: (_, _) => const ReviewsScreen()),
       GoRoute(
@@ -124,23 +133,37 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         path: '/merchant/register',
         builder: (_, _) => const MerchantRegisterScreen(),
       ),
-      GoRoute(
-        path: '/merchant',
-        builder: (_, _) => const MerchantDashboardScreen(),
-      ),
-      GoRoute(
-        path: '/merchant/availability',
-        builder: (_, _) => const MerchantAvailabilityScreen(),
-      ),
-      GoRoute(
-        path: '/merchant/deals/new',
-        pageBuilder: (context, state) =>
-            _merchantFormPage(context, state, const CreateDealScreen()),
-      ),
-      GoRoute(
-        path: '/merchant/areas',
-        pageBuilder: (context, state) =>
-            _merchantFormPage(context, state, const MerchantDealAreasScreen()),
+      ShellRoute(
+        builder: (context, state, child) => IncomingOrderAlarmHost(child: child),
+        routes: [
+          GoRoute(
+            path: '/merchant',
+            builder: (_, _) => const MerchantDashboardScreen(),
+          ),
+          GoRoute(
+            path: '/merchant/availability',
+            builder: (_, _) => const MerchantAvailabilityScreen(),
+          ),
+          GoRoute(
+            path: '/merchant/deals/new',
+            pageBuilder: (context, state) =>
+                _merchantFormPage(context, state, const CreateDealScreen()),
+          ),
+          GoRoute(
+            path: '/merchant/areas',
+            pageBuilder: (context, state) => _merchantFormPage(
+              context,
+              state,
+              const MerchantDealAreasScreen(),
+            ),
+          ),
+          GoRoute(
+            path: '/merchant/orders/:orderCode',
+            builder: (_, state) => MerchantOrderDetailsScreen(
+              orderCode: state.pathParameters['orderCode'] ?? '',
+            ),
+          ),
+        ],
       ),
       GoRoute(path: '/rider', builder: (_, _) => const RiderDashboardScreen()),
       GoRoute(

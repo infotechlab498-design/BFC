@@ -207,10 +207,10 @@ String adminUnavailableMessage(
 }
 
 bool productBelongsToMerchant(Map<String, dynamic> row, String merchantId) {
-  final owner = adminText(row, ['owner_merchant_id']);
-  final merchant = adminText(row, ['merchant_id']);
-  if (owner == merchantId || merchant == merchantId) return true;
-  return owner.isEmpty && merchant.isEmpty;
+  if (row.containsKey('owner_merchant_id')) {
+    return adminText(row, ['owner_merchant_id']) == merchantId;
+  }
+  return adminText(row, ['merchant_id']) == merchantId;
 }
 
 List<Map<String, dynamic>> filterAdminRows(

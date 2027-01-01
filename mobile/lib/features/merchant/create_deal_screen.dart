@@ -301,7 +301,14 @@ class _CreateDealScreenState extends ConsumerState<CreateDealScreen> {
           : Form(
               key: _formKey,
               child: ListView(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  8,
+                  16,
+                  24 + MediaQuery.viewInsetsOf(context).bottom,
+                ),
                 children: [
                   _bannerCard(),
                   const SizedBox(height: 18),
@@ -587,11 +594,13 @@ class _CreateDealScreenState extends ConsumerState<CreateDealScreen> {
                     size: 18,
                   ),
                   const SizedBox(width: 8),
-                  Text(
-                    'Save ${formatDealPkr(savings)} ($percent% OFF)',
-                    style: const TextStyle(
-                      color: Color(0xFF059669),
-                      fontWeight: FontWeight.w700,
+                  Expanded(
+                    child: Text(
+                      'Save ${formatDealPkr(savings)} ($percent% OFF)',
+                      style: const TextStyle(
+                        color: Color(0xFF059669),
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                   ),
                 ],

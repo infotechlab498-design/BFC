@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/theme/bfc_colors.dart';
+import '../../core/theme/bfc_responsive.dart';
 import '../../domain/models/bfc_models.dart';
 import '../../state/app_controller.dart';
 
@@ -30,7 +31,7 @@ Future<void> showOrderChatDialog(
           return AlertDialog(
             title: Text('Rider Chat • #$orderCode'),
             content: SizedBox(
-              width: 360,
+              width: BfcResponsive.clampDialogWidth(context, 360),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [

@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/routing/auth_redirect.dart';
 import '../../core/theme/bfc_colors.dart';
+import '../../core/theme/bfc_responsive.dart';
 import '../../core/widgets/bfc_common_components.dart';
 import '../../core/widgets/bfc_food_art.dart';
 import '../../state/app_controller.dart';
@@ -113,15 +114,25 @@ class _MerchantRegisterScreenState
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(appControllerProvider);
+    final resp = BfcResponsive.fromContext(context);
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.light,
       child: Scaffold(
         backgroundColor: BfcColors.background,
         body: ListView(
-          padding: EdgeInsets.zero,
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          padding: EdgeInsets.only(
+            bottom: MediaQuery.viewInsetsOf(context).bottom,
+          ),
           children: [
             _header(context),
-            Padding(
+            Align(
+              alignment: Alignment.topCenter,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: resp.contentMaxWidth ?? 560,
+                ),
+                child: Padding(
               padding: const EdgeInsets.fromLTRB(14, 12, 14, 28),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -230,6 +241,8 @@ class _MerchantRegisterScreenState
                 ],
               ),
             ),
+                ),
+              ),
           ],
         ),
       ),
@@ -278,7 +291,7 @@ class _MerchantRegisterScreenState
             ),
             const SizedBox(height: 4),
             const Text(
-              'Become a BFC kitchen partner • BFCpak.com',
+              'Become a BFC kitchen partner',
               textAlign: TextAlign.center,
               style: TextStyle(color: Colors.white),
             ),

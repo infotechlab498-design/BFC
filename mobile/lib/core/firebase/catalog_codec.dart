@@ -212,7 +212,11 @@ class CatalogCodec {
       for (final item in (row['included_items'] as List? ?? const [])) '$item',
     ],
     minOrderPkr: _int(row['min_order_pkr']),
-    linkedProductId: row['linked_product_id'] as String?,
+    linkedProductId: () {
+      final value = '${row['linked_product_id'] ?? row['linkedProductId'] ?? ''}'
+          .trim();
+      return value.isEmpty || value == 'null' ? null : value;
+    }(),
   );
 
   static Map<String, dynamic> encodeArea(DeliveryArea item) => {

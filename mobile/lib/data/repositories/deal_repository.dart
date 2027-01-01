@@ -1,5 +1,6 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../core/network/bfc_api_client.dart';
 import '../../domain/models/deal_models.dart';
 import 'bfc_repository.dart';
 
@@ -55,17 +56,28 @@ class DealRepository {
     if (session == null) {
       throw StateError('AUTH_REQUIRED');
     }
-    final raw = await _supabase.rpc(
-      'merchant_create_deal',
-      params: {
-        'p_title': title.trim(),
-        'p_description': description.trim(),
-        'p_image_url': imageUrl,
-        'p_deal_price': dealPrice,
-        'p_items': [for (final item in items) item.toRpcJson()],
-        'p_area_ids': areaIds,
-      },
-    );
+    dynamic raw;
+    final params = {
+      'p_title': title.trim(),
+      'p_description': description.trim(),
+      'p_image_url': imageUrl,
+      'p_deal_price': dealPrice,
+      'p_items': [for (final item in items) item.toRpcJson()],
+      'p_area_ids': areaIds,
+    };
+    if (BfcApiClient.instance.isEnabled) {
+      final api = await BfcApiClient.instance.request(
+        'POST',
+        '/api/rpc',
+        body: {'name': 'merchant_create_deal', 'params': params},
+      );
+      if (api.ok) {
+        raw = api.data;
+      } else if (!api.unreachable) {
+        throw StateError(api.message);
+      }
+    }
+    raw ??= await _supabase.rpc('merchant_create_deal', params: params);
     if (raw is Map<String, dynamic>) return raw;
     if (raw is Map) return Map<String, dynamic>.from(raw);
     return {'ok': true};

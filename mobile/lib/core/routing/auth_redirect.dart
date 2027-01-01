@@ -6,9 +6,11 @@ const protectedRoleRoutes = {
   '/merchant/availability',
   '/merchant/deals/new',
   '/merchant/areas',
+  '/merchant/orders',
   '/rider',
   '/rider/unlock',
   '/checkout',
+  '/notifications',
 };
 
 /// Full browser location captured before splash so refresh can restore
@@ -41,7 +43,8 @@ String homeForRole(UserRole? role) {
 }
 
 bool isProtectedRoleRoute(String location) {
-  return protectedRoleRoutes.contains(location);
+  if (protectedRoleRoutes.contains(location)) return true;
+  return location.startsWith('/merchant/orders/');
 }
 
 /// Customers and signed-out visitors must share a live GPS fix before browsing.
@@ -105,6 +108,7 @@ String? resolveAuthRedirect({
       location != '/merchant/availability' &&
       location != '/merchant/deals/new' &&
       location != '/merchant/areas' &&
+      !location.startsWith('/merchant/orders/') &&
       location != '/notifications') {
     return '/merchant';
   }
@@ -129,7 +133,8 @@ String? resolveAuthRedirect({
   if ((location == '/merchant' ||
           location == '/merchant/availability' ||
           location == '/merchant/deals/new' ||
-          location == '/merchant/areas') &&
+          location == '/merchant/areas' ||
+          location.startsWith('/merchant/orders/')) &&
       role != UserRole.merchant) {
     return signedIn ? homeForRole(role) : '/login';
   }

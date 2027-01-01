@@ -31,6 +31,15 @@ void main() {
       ),
       '/login',
     );
+    expect(
+      resolveAuthRedirect(
+        splashDone: true,
+        role: null,
+        signedIn: false,
+        location: '/notifications',
+      ),
+      '/login',
+    );
   });
 
   test('customer merchant and rider cannot open the admin dashboard', () {

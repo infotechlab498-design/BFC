@@ -5,13 +5,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/theme/bfc_colors.dart';
+import '../../core/theme/bfc_responsive.dart';
 import '../../core/utils/formatters.dart';
 import '../../core/widgets/food_image.dart';
 import '../../domain/models/bfc_models.dart';
 import '../../state/app_controller.dart';
 import '../../state/app_state.dart';
 import '../admin/admin_widgets.dart';
-import 'incoming_order_alarm_host.dart';
 import 'merchant_add_area_dialog.dart';
 import 'merchant_product_dialog.dart';
 
@@ -48,6 +48,7 @@ class _MerchantDashboardScreenState
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(appControllerProvider);
+    final resp = BfcResponsive.fromContext(context);
     final profile = state.merchantProfile;
     final unack = state.merchantOrders
         .where(
@@ -67,285 +68,327 @@ class _MerchantDashboardScreenState
         ? 'Accepting Orders'
         : 'Kitchen Closed';
 
-    return IncomingOrderAlarmHost(
-      child: Scaffold(
+    return Scaffold(
       backgroundColor: BfcColors.background,
       body: SafeArea(
-        child: Column(
+        child: Row(
           children: [
-            Material(
-              color: BfcColors.white,
-              elevation: 2,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 10,
-                ),
-                child: Row(
-                  children: [
-                    const CircleAvatar(
-                      backgroundColor: BfcColors.redSoft,
-                      child: Icon(Icons.storefront, color: BfcColors.red),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+            Expanded(
+              child: Column(
+                children: [
+                  Material(
+                    color: BfcColors.white,
+                    elevation: 2,
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: resp.isShort ? 4 : 10,
+                      ),
+                      child: Row(
                         children: [
-                          Text(
-                            profile?.publicDisplayLabel ?? 'Merchant Portal',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontWeight: FontWeight.w700),
+                          const CircleAvatar(
+                            backgroundColor: BfcColors.redSoft,
+                            child: Icon(Icons.storefront, color: BfcColors.red),
                           ),
-                          Text(
-                            [
-                              profile?.name ??
-                                  state.account?.fullName ??
-                                  'BFC Partner Kitchen',
-                              if ((profile?.id ??
-                                      state.account?.merchantId ??
-                                      '')
-                                  .isNotEmpty)
-                                'ID ${profile?.id ?? state.account?.merchantId}',
-                            ].join(' • '),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: BfcColors.mutedText,
-                              fontSize: 11,
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  profile?.publicDisplayLabel ??
+                                      'Merchant Portal',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                if (!resp.isShort)
+                                  Text(
+                                    [
+                                      profile?.name ??
+                                          state.account?.fullName ??
+                                          'BFC Partner Kitchen',
+                                      if ((profile?.id ??
+                                              state.account?.merchantId ??
+                                              '')
+                                          .isNotEmpty)
+                                        'ID ${profile?.id ?? state.account?.merchantId}',
+                                    ].join(' • '),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: BfcColors.mutedText,
+                                      fontSize: 11,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          if (resp.isShort)
+                            IconButton(
+                              onPressed: locked
+                                  ? null
+                                  : () =>
+                                        context.push('/merchant/availability'),
+                              icon: const Icon(
+                                Icons.access_time,
+                                color: BfcColors.red,
+                              ),
+                            ),
+                          IconButton(
+                            onPressed: () => context.push('/notifications'),
+                            icon: Badge(
+                              isLabelVisible: state.unreadNotifications > 0,
+                              label: Text('${state.unreadNotifications}'),
+                              child: const Icon(Icons.notifications),
+                            ),
+                          ),
+                          IconButton(
+                            onPressed: () => ref
+                                .read(appControllerProvider.notifier)
+                                .refreshMerchant(),
+                            icon: const Icon(Icons.refresh),
+                          ),
+                          IconButton(
+                            onPressed: () async {
+                              await ref
+                                  .read(appControllerProvider.notifier)
+                                  .logout();
+                              if (context.mounted) context.go('/home');
+                            },
+                            icon: const Icon(
+                              Icons.logout,
+                              color: BfcColors.red,
                             ),
                           ),
                         ],
                       ),
                     ),
-                    IconButton(
-                      onPressed: () => context.push('/notifications'),
-                      icon: Badge(
-                        isLabelVisible: state.unreadNotifications > 0,
-                        label: Text('${state.unreadNotifications}'),
-                        child: const Icon(Icons.notifications),
+                  ),
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      14,
+                      resp.isShort ? 6 : 12,
+                      14,
+                      8,
+                    ),
+                    child: Container(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: resp.isShort ? 8 : 12,
                       ),
-                    ),
-                    IconButton(
-                      onPressed: () => ref
-                          .read(appControllerProvider.notifier)
-                          .refreshMerchant(),
-                      icon: const Icon(Icons.refresh),
-                    ),
-                    IconButton(
-                      onPressed: () async {
-                        await ref.read(appControllerProvider.notifier).logout();
-                        if (context.mounted) context.go('/home');
-                      },
-                      icon: const Icon(Icons.logout, color: BfcColors.red),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 12,
-                ),
-                decoration: BoxDecoration(
-                  color: BfcColors.white,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: BfcColors.border),
-                ),
-                child: Column(
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                      decoration: BoxDecoration(
+                        color: BfcColors.white,
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: BfcColors.border),
+                      ),
+                      child: Column(
+                        children: [
+                          Row(
                             children: [
-                              Text(
-                                statusHeadline,
-                                style: TextStyle(
-                                  fontWeight: FontWeight.w700,
-                                  color: isLiveOpen
-                                      ? BfcColors.success
-                                      : BfcColors.red,
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      statusHeadline,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.w700,
+                                        color: isLiveOpen
+                                            ? BfcColors.success
+                                            : BfcColors.red,
+                                      ),
+                                    ),
+                                    if (!resp.isShort)
+                                      Text(
+                                        'Avg prep: ${profile?.avgPrepMinutes ?? 25} min • ${state.merchantOrders.where((order) => order.isActive).length} active orders',
+                                        style: const TextStyle(
+                                          color: BfcColors.mutedText,
+                                          fontSize: 11,
+                                        ),
+                                      ),
+                                  ],
                                 ),
                               ),
-                              Text(
-                                'Avg prep: ${profile?.avgPrepMinutes ?? 25} min • ${state.merchantOrders.where((order) => order.isActive).length} active orders',
-                                style: const TextStyle(
-                                  color: BfcColors.mutedText,
-                                  fontSize: 11,
-                                ),
+                              Switch(
+                                value: !locked && profile.acceptingOrders,
+                                activeThumbColor: BfcColors.white,
+                                activeTrackColor: BfcColors.success,
+                                onChanged: locked
+                                    ? null
+                                    : (value) => ref
+                                          .read(appControllerProvider.notifier)
+                                          .setMerchantAccepting(value),
                               ),
                             ],
                           ),
-                        ),
-                        Switch(
-                          value: !locked && profile.acceptingOrders,
-                          activeThumbColor: BfcColors.white,
-                          activeTrackColor: BfcColors.success,
-                          onChanged: locked
-                              ? null
-                              : (value) => ref
-                                    .read(appControllerProvider.notifier)
-                                    .setMerchantAccepting(value),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    OutlinedButton.icon(
-                      onPressed: locked
-                          ? null
-                          : () => context.push('/merchant/availability'),
-                      icon: const Icon(Icons.access_time, color: BfcColors.red),
-                      label: const Text(
-                        'Shop Timings, Holidays & Pause Controls',
-                        style: TextStyle(
-                          color: BfcColors.red,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            if (locked)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
-                child: Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: BfcColors.redSoft,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(
-                      color: BfcColors.red.withValues(alpha: 0.45),
-                    ),
-                  ),
-                  child: Text(
-                    profile?.status == 'REJECTED'
-                        ? 'Super Admin rejected this kitchen application. Dashboard actions stay locked.'
-                        : 'Your business details are waiting for Super Admin verification. You can view this dashboard, and orders, products, riders, and other actions stay locked until approval.',
-                    style: const TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                ),
-              ),
-            if (!locked && unack.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
-                child: Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: BfcColors.redSoft,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(
-                      color: BfcColors.red.withValues(alpha: 0.45),
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(
-                        Icons.notifications_active,
-                        color: BfcColors.red,
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              '${unack.length} New Dispatched Order(s) Awaiting Acceptance',
-                              style: const TextStyle(
+                          if (!resp.isShort) ...[
+                            const SizedBox(height: 8),
+                            OutlinedButton.icon(
+                              onPressed: locked
+                                  ? null
+                                  : () =>
+                                        context.push('/merchant/availability'),
+                              icon: const Icon(
+                                Icons.access_time,
                                 color: BfcColors.red,
-                                fontWeight: FontWeight.w700,
+                              ),
+                              label: const Text(
+                                'Shop Timings, Holidays & Pause Controls',
+                                style: TextStyle(
+                                  color: BfcColors.red,
+                                  fontWeight: FontWeight.w600,
+                                ),
                               ),
                             ),
-                            Text(
-                              'Tap Accept on #${unack.first.orderId} immediately to begin preparation.',
-                              style: const TextStyle(fontSize: 12),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (locked)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+                      child: Container(
+                        width: double.infinity,
+                        padding: EdgeInsets.all(resp.isShort ? 8 : 12),
+                        decoration: BoxDecoration(
+                          color: BfcColors.redSoft,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: BfcColors.red.withValues(alpha: 0.45),
+                          ),
+                        ),
+                        child: Text(
+                          profile?.status == 'REJECTED'
+                              ? 'Super Admin rejected this kitchen application. Dashboard actions stay locked.'
+                              : 'Your business details are waiting for Super Admin verification. You can view this dashboard, and orders, products, riders, and other actions stay locked until approval.',
+                          maxLines: resp.isShort ? 2 : 4,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                    ),
+                  if (!locked && unack.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+                      child: Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: BfcColors.redSoft,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: BfcColors.red.withValues(alpha: 0.45),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.notifications_active,
+                              color: BfcColors.red,
                             ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '${unack.length} New Dispatched Order(s) Awaiting Acceptance',
+                                    style: const TextStyle(
+                                      color: BfcColors.red,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  Text(
+                                    'Tap Accept on #${unack.first.orderId} immediately to begin preparation.',
+                                    style: const TextStyle(fontSize: 12),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            if (unack.first.dbOrderUuid != null)
+                              FilledButton(
+                                onPressed: () => ref
+                                    .read(appControllerProvider.notifier)
+                                    .merchantAction(
+                                      unack.first.dbOrderUuid!,
+                                      'ACCEPT',
+                                    ),
+                                child: const Text('Accept'),
+                              ),
                           ],
                         ),
                       ),
-                      if (unack.first.dbOrderUuid != null)
-                        FilledButton(
-                          onPressed: () => ref
-                              .read(appControllerProvider.notifier)
-                              .merchantAction(
-                                unack.first.dbOrderUuid!,
-                                'ACCEPT',
+                    ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    child: Container(
+                      padding: const EdgeInsets.all(4),
+                      decoration: BoxDecoration(
+                        color: BfcColors.border.withValues(alpha: 0.6),
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          children: [
+                            for (var i = 0; i < _tabs.length; i++)
+                              InkWell(
+                                onTap: () => setState(() => _tab = i),
+                                child: Container(
+                                  height: 48,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                  ),
+                                  alignment: Alignment.center,
+                                  decoration: BoxDecoration(
+                                    color: _tab == i
+                                        ? BfcColors.red
+                                        : Colors.transparent,
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: Text(
+                                    _tabs[i],
+                                    style: TextStyle(
+                                      color: _tab == i
+                                          ? Colors.white
+                                          : BfcColors.charcoal,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
                               ),
-                          child: const Text('Accept'),
+                          ],
                         ),
-                    ],
+                      ),
+                    ),
                   ),
-                ),
-              ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14),
-              child: Container(
-                padding: const EdgeInsets.all(4),
-                decoration: BoxDecoration(
-                  color: BfcColors.border.withValues(alpha: 0.6),
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
-                      for (var i = 0; i < _tabs.length; i++)
-                        InkWell(
-                          onTap: () => setState(() => _tab = i),
-                          child: Container(
-                            height: 48,
-                            padding: const EdgeInsets.symmetric(horizontal: 14),
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(
-                              color: _tab == i
-                                  ? BfcColors.red
-                                  : Colors.transparent,
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            child: Text(
-                              _tabs[i],
-                              style: TextStyle(
-                                color: _tab == i
-                                    ? Colors.white
-                                    : BfcColors.charcoal,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                        ),
-                    ],
+                  SizedBox(height: resp.isShort ? 6 : 10),
+                  Expanded(
+                    child: AbsorbPointer(
+                      absorbing: locked,
+                      child: switch (_tab) {
+                        1 => _supply(state),
+                        2 => _products(state),
+                        3 => _deals(state),
+                        4 => _riders(state),
+                        5 => _areas(state),
+                        6 => _payouts(state.merchantPayouts),
+                        7 => _feedback(state.merchantInstructions),
+                        _ => _orders(state.merchantOrders),
+                      },
+                    ),
                   ),
-                ),
-              ),
-            ),
-            const SizedBox(height: 10),
-            Expanded(
-              child: AbsorbPointer(
-                absorbing: locked,
-                child: switch (_tab) {
-                  1 => _supply(state),
-                  2 => _products(state),
-                  3 => _deals(state),
-                  4 => _riders(state),
-                  5 => _areas(state),
-                  6 => _payouts(state.merchantPayouts),
-                  7 => _feedback(state.merchantInstructions),
-                  _ => _orders(state.merchantOrders),
-                },
+                ],
               ),
             ),
           ],
         ),
       ),
-    ),
     );
   }
 
@@ -365,128 +408,132 @@ class _MerchantDashboardScreenState
         final order = orders[index];
         final uuid = order.dbOrderUuid;
         final blocked = order.unpaidRiskFlag;
-        return Container(
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: BfcColors.white,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: BfcColors.border),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Expanded(
+        return InkWell(
+          onTap: () => context.push('/merchant/orders/${order.orderId}'),
+          borderRadius: BorderRadius.circular(16),
+          child: Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: BfcColors.white,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: BfcColors.border),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '#${order.orderId}',
+                        style: const TextStyle(fontWeight: FontWeight.w800),
+                      ),
+                    ),
+                    Text(
+                      order.status.label,
+                      style: TextStyle(
+                        color: order.isActive
+                            ? BfcColors.orange
+                            : BfcColors.success,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+                if (order.unpaidRiskFlag)
+                  Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.symmetric(vertical: 8),
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: BfcColors.redSoft,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
                     child: Text(
-                      '#${order.orderId}',
-                      style: const TextStyle(fontWeight: FontWeight.w800),
+                      order.provisionalMerchantWarning ?? 'DO NOT PREPARE OR DISPATCH — WAITING FOR PAYMENT VERIFICATION',
+                      style: const TextStyle(
+                        color: BfcColors.red,
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
                   ),
-                  Text(
-                    order.status.label,
-                    style: TextStyle(
-                      color: order.isActive
-                          ? BfcColors.orange
-                          : BfcColors.success,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ],
-              ),
-              if (order.unpaidRiskFlag)
-                Container(
-                  width: double.infinity,
-                  margin: const EdgeInsets.symmetric(vertical: 8),
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: BfcColors.redSoft,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Text(
-                    order.provisionalMerchantWarning ?? 'DO NOT PREPARE OR DISPATCH — WAITING FOR PAYMENT VERIFICATION',
-                    style: const TextStyle(
-                      color: BfcColors.red,
-                      fontWeight: FontWeight.w800,
-                    ),
+                Text(
+                  order.items
+                      .map(
+                        (item) =>
+                            '${item.quantity}× ${item.name} (${item.optionDisplayLabel})',
+                      )
+                      .join(', '),
+                ),
+                Text(
+                  '${order.deliveryAddress} • ${order.createdAtLabel}',
+                  style: const TextStyle(
+                    color: BfcColors.mutedText,
+                    fontSize: 12,
                   ),
                 ),
-              Text(
-                order.items
-                    .map(
-                      (item) =>
-                          '${item.quantity}× ${item.name} (${item.optionDisplayLabel})',
+                if (uuid != null) ...[
+                  const SizedBox(height: 8),
+                  if (order.status == OrderStatus.placed)
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton(
+                            onPressed: () => ref
+                                .read(appControllerProvider.notifier)
+                                .merchantAction(uuid, 'REJECT'),
+                            child: const Text('Reject'),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: FilledButton(
+                            onPressed: blocked
+                                ? null
+                                : () => ref
+                                      .read(appControllerProvider.notifier)
+                                      .merchantAction(uuid, 'ACCEPT'),
+                            child: Text(blocked ? 'Payment Pending' : 'Accept'),
+                          ),
+                        ),
+                      ],
                     )
-                    .join(', '),
-              ),
-              Text(
-                '${order.deliveryAddress} • ${order.createdAtLabel}',
-                style: const TextStyle(
-                  color: BfcColors.mutedText,
-                  fontSize: 12,
-                ),
-              ),
-              if (uuid != null) ...[
-                const SizedBox(height: 8),
-                if (order.status == OrderStatus.placed)
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton(
-                          onPressed: () => ref
-                              .read(appControllerProvider.notifier)
-                              .merchantAction(uuid, 'REJECT'),
-                          child: const Text('Reject'),
+                  else if (order.status == OrderStatus.merchantAccepted)
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton(
+                            onPressed: () => ref
+                                .read(appControllerProvider.notifier)
+                                .merchantAction(uuid, 'REJECT'),
+                            child: const Text('Reject'),
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: FilledButton(
-                          onPressed: blocked
-                              ? null
-                              : () => ref
-                                    .read(appControllerProvider.notifier)
-                                    .merchantAction(uuid, 'ACCEPT'),
-                          child: Text(blocked ? 'Payment Pending' : 'Accept'),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: FilledButton(
+                            onPressed: blocked
+                                ? null
+                                : () => ref
+                                      .read(appControllerProvider.notifier)
+                                      .merchantAction(uuid, 'START_PREPARING'),
+                            child: const Text('Start Prep'),
+                          ),
                         ),
-                      ),
-                    ],
-                  )
-                else if (order.status == OrderStatus.merchantAccepted)
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton(
-                          onPressed: () => ref
-                              .read(appControllerProvider.notifier)
-                              .merchantAction(uuid, 'REJECT'),
-                          child: const Text('Reject'),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: FilledButton(
-                          onPressed: blocked
-                              ? null
-                              : () => ref
-                                    .read(appControllerProvider.notifier)
-                                    .merchantAction(uuid, 'START_PREPARING'),
-                          child: const Text('Start Prep'),
-                        ),
-                      ),
-                    ],
-                  )
-                else if (order.status == OrderStatus.preparing)
-                  FilledButton(
-                    onPressed: blocked
-                        ? null
-                        : () => ref
-                              .read(appControllerProvider.notifier)
-                              .merchantAction(uuid, 'MARK_READY'),
-                    child: const Text('Mark Ready & Dispatch Rider'),
-                  ),
+                      ],
+                    )
+                  else if (order.status == OrderStatus.preparing)
+                    FilledButton(
+                      onPressed: blocked
+                          ? null
+                          : () => ref
+                                .read(appControllerProvider.notifier)
+                                .merchantAction(uuid, 'MARK_READY'),
+                      child: const Text('Mark Ready & Dispatch Rider'),
+                    ),
+                ],
               ],
-            ],
+            ),
           ),
         );
       },
@@ -710,9 +757,13 @@ class _MerchantDashboardScreenState
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        Row(
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            const Expanded(
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 280),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -952,13 +1003,14 @@ class _MerchantDashboardScreenState
     );
     if (radius == null || !mounted) return;
     try {
-      await ref.read(bfcRepositoryProvider).saveMerchantAreaRadius(
-            areaId: area.id,
-            radiusKm: radius,
-          );
+      await ref
+          .read(bfcRepositoryProvider)
+          .saveMerchantAreaRadius(areaId: area.id, radiusKm: radius);
       await ref.read(appControllerProvider.notifier).refreshMerchant();
       if (!mounted) return;
-      ref.read(appControllerProvider.notifier).showMessage(
+      ref
+          .read(appControllerProvider.notifier)
+          .showMessage(
             'This kitchen now delivers within ${radius.toStringAsFixed(1)} km in ${area.label}.',
           );
     } catch (error) {
@@ -1108,13 +1160,28 @@ class _MerchantDashboardScreenState
           );
       return;
     }
+    final areaId = (form['area_id'] ?? '').trim().isNotEmpty
+        ? form['area_id']!.trim()
+        : (areas
+                  .where((area) => area.selected)
+                  .map((area) => area.id)
+                  .firstOrNull ??
+              (areas.isEmpty ? '' : areas.first.id));
+    if (areaId.isEmpty) {
+      ref
+          .read(appControllerProvider.notifier)
+          .showMessage(
+            'Add or enable a delivery area for this kitchen before creating a rider.',
+          );
+      return;
+    }
     await _run(() async {
       final payload = {
         'full_name': form['full_name'],
         'phone': form['phone'],
         'email': form['email'],
         'password': password,
-        'area_id': form['area_id'],
+        'area_id': areaId,
         'bike_number': form['bike_number'],
         'cnic': form['cnic'],
         if ((form['rider_code'] ?? '').trim().isNotEmpty)
@@ -1386,23 +1453,35 @@ class _EmptyRole extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 44, color: BfcColors.mutedText),
-            const SizedBox(height: 8),
-            Text(title, style: Theme.of(context).textTheme.titleLarge),
-            Text(
-              body,
-              textAlign: TextAlign.center,
-              style: const TextStyle(color: BfcColors.mutedText),
-            ),
-          ],
-        ),
+    final content = Padding(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 44, color: BfcColors.mutedText),
+          const SizedBox(height: 8),
+          Text(title, style: Theme.of(context).textTheme.titleLarge),
+          Text(
+            body,
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: BfcColors.mutedText),
+          ),
+        ],
       ),
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (!constraints.hasBoundedHeight) return content;
+        return SingleChildScrollView(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: constraints.maxHeight),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [content],
+            ),
+          ),
+        );
+      },
     );
   }
 }

@@ -60,7 +60,7 @@ class CustomerShell extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final state = ref.watch(appControllerProvider);
-    final responsive = BfcResponsive.of(MediaQuery.sizeOf(context).width);
+    final responsive = BfcResponsive.fromContext(context);
     final showNav = _showPrimaryNav;
 
     return Scaffold(
@@ -72,6 +72,7 @@ class CustomerShell extends ConsumerWidget {
             if (showNav && responsive.useNavigationRail)
               NavigationRail(
                 backgroundColor: BfcColors.white,
+                scrollable: true,
                 selectedIndex: _tab.index,
                 onDestinationSelected: (index) =>
                     _go(context, BfcBottomTab.values[index]),

@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="Bfc.Api/Bfc.Api.csproj" />
+  <Project Path="Bfc.Api.Tests/Bfc.Api.Tests.csproj" />
+</Solution>

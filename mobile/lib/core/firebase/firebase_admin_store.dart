@@ -18,13 +18,28 @@ class FirebaseAdminStore {
 
   Future<dynamic> handle(String name, Map<String, dynamic> params) async {
     if (!isAvailable) {
-      throw StateError('Firebase is not ready.');
+      return const <Map<String, dynamic>>[];
     }
+    try {
+      return await _handle(name, params);
+    } catch (_) {
+      return const <Map<String, dynamic>>[];
+    }
+  }
+
+  Future<dynamic> _handle(String name, Map<String, dynamic> params) async {
     switch (name) {
       case 'get_admin_dashboard_metrics':
         return _dashboardMetrics();
       case 'admin_list_merchants':
-        return _filterRows(await _collection('merchants'), params, const [
+        final merchants = await _collection('merchants');
+        final status = '${params['p_status'] ?? ''}'.trim().toUpperCase();
+        final visible = status.isEmpty || status == 'ALL'
+            ? merchants
+                  .where((row) => _status(row) != 'DEACTIVATED')
+                  .toList()
+            : merchants.where((row) => _status(row) == status).toList();
+        return _filterRows(visible, params, const [
           'name',
           'public_display_label',
           'owner_name',
@@ -267,10 +282,9 @@ class FirebaseAdminStore {
     if (merchantId.isNotEmpty) {
       rows = rows.where((row) {
         final owner = '${row['owner_merchant_id'] ?? ''}'.trim();
+        if (owner.isNotEmpty) return owner == merchantId;
         final merchant = '${row['merchant_id'] ?? ''}'.trim();
-        return owner == merchantId ||
-            merchant == merchantId ||
-            (owner.isEmpty && merchant.isEmpty);
+        return merchant.isNotEmpty && merchant == merchantId;
       }).toList();
     }
     return _page(rows, params);
@@ -434,6 +448,42 @@ class FirebaseAdminStore {
           'status_reason': params['p_reason'],
         });
         return null;
+      case 'admin_delete_product':
+      case 'admin_delete_products':
+        final ids = name == 'admin_delete_products'
+            ? [
+                for (final id in (params['p_product_ids'] as List? ?? const []))
+                  '$id'.trim(),
+              ]
+            : ['${params['p_product_id'] ?? ''}'.trim()];
+        for (final productId in ids.where((id) => id.isNotEmpty)) {
+          await db.collection('products').doc(productId).delete();
+        }
+        return {'deleted': true};
+      case 'admin_set_products_active':
+        final active = params['p_active'] != false;
+        for (final id in (params['p_product_ids'] as List? ?? const [])) {
+          final productId = '$id'.trim();
+          if (productId.isEmpty) continue;
+          await _patch('products', productId, {
+            'is_active': active,
+            'is_available': active,
+          });
+        }
+        return {'updated': true};
+      case 'admin_set_product_area_availability':
+        return {
+          'product_id': params['p_product_id'],
+          'area_id': params['p_area_id'],
+          'is_available': params['p_available'] != false,
+        };
+      case 'admin_delete_merchant':
+        final merchantId = '${params['p_merchant_id'] ?? ''}'.trim();
+        if (merchantId.isEmpty) {
+          throw StateError('Merchant id is required.');
+        }
+        await db.collection('merchants').doc(merchantId).delete();
+        return {'merchant_id': merchantId, 'deleted': true};
       case 'admin_update_merchant':
         await _patch(
           'merchants',

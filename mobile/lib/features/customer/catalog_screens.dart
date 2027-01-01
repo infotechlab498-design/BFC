@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../../core/theme/bfc_colors.dart';
 import '../../core/theme/bfc_responsive.dart';
 import '../../core/utils/formatters.dart';
+import '../../core/widgets/bfc_adaptive.dart';
 import '../../core/widgets/bfc_common_components.dart';
 import '../../core/widgets/food_image.dart';
 import '../../domain/catalog/category_variant_config.dart';
@@ -19,8 +20,8 @@ class CategoriesScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final state = ref.watch(appControllerProvider);
-    final resp = BfcResponsive.of(MediaQuery.sizeOf(context).width);
-    final cols = resp.isCompactWidth ? 2 : (resp.isTabletOrLarger ? 4 : 2);
+    final resp = BfcResponsive.fromContext(context);
+    final cols = resp.categoryGridColumns;
     final rows = <List<FoodCategory>>[];
     for (var i = 0; i < state.categories.length; i += cols) {
       rows.add(
@@ -46,31 +47,33 @@ class CategoriesScreen extends ConsumerWidget {
             ),
           ),
           Expanded(
-            child: ListView(
-              padding: EdgeInsets.all(resp.horizontalPadding),
-              children: [
-                Text(
-                  'What are you craving today?',
-                  style: Theme.of(context).textTheme.headlineSmall,
-                ),
-                SizedBox(height: resp.gridSpacing),
-                for (final row in rows) ...[
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      for (var i = 0; i < cols; i++) ...[
-                        if (i > 0) SizedBox(width: resp.gridSpacing),
-                        Expanded(
-                          child: i < row.length
-                              ? _CategoryTile(category: row[i])
-                              : const SizedBox.shrink(),
-                        ),
-                      ],
-                    ],
+            child: BfcPageConstraint(
+              child: ListView(
+                padding: EdgeInsets.all(resp.horizontalPadding),
+                children: [
+                  Text(
+                    'What are you craving today?',
+                    style: Theme.of(context).textTheme.headlineSmall,
                   ),
                   SizedBox(height: resp.gridSpacing),
+                  for (final row in rows) ...[
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        for (var i = 0; i < cols; i++) ...[
+                          if (i > 0) SizedBox(width: resp.gridSpacing),
+                          Expanded(
+                            child: i < row.length
+                                ? _CategoryTile(category: row[i])
+                                : const SizedBox.shrink(),
+                          ),
+                        ],
+                      ],
+                    ),
+                    SizedBox(height: resp.gridSpacing),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
         ],
@@ -111,6 +114,7 @@ class _CategoryTile extends StatelessWidget {
               Text(
                 category.name,
                 maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: Theme.of(context).textTheme.titleMedium,
               ),
               Text(
@@ -164,9 +168,10 @@ class _ProductListingScreenState extends ConsumerState<ProductListingScreen> {
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(appControllerProvider);
-    final resp = BfcResponsive.of(MediaQuery.sizeOf(context).width);
+    final resp = BfcResponsive.fromContext(context);
     final q = _query.text.trim().toLowerCase();
     final products = state.products.where((product) {
+      if (!product.isAvailable) return false;
       final catMatch = _selected == null || product.categoryId == _selected;
       final queryMatch =
           q.isEmpty ||
@@ -251,67 +256,69 @@ class _ProductListingScreenState extends ConsumerState<ProductListingScreen> {
             ),
           ),
           Expanded(
-            child: products.isEmpty
-                ? const Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.search,
-                          size: 48,
-                          color: BfcColors.mutedText,
-                        ),
-                        SizedBox(height: 8),
-                        Text('No dishes found'),
-                        Text(
-                          'Try a different keyword or select another category.',
-                          style: TextStyle(color: BfcColors.mutedText),
-                        ),
-                      ],
-                    ),
-                  )
-                : ListView(
-                    padding: EdgeInsets.fromLTRB(
-                      resp.horizontalPadding,
-                      4,
-                      resp.horizontalPadding,
-                      24,
-                    ),
-                    children: [
-                      Text(
-                        '${products.length} available items',
-                        style: Theme.of(context).textTheme.labelMedium
-                            ?.copyWith(color: BfcColors.mutedText),
+            child: BfcPageConstraint(
+              child: products.isEmpty
+                  ? const Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.search,
+                            size: 48,
+                            color: BfcColors.mutedText,
+                          ),
+                          SizedBox(height: 8),
+                          Text('No dishes found'),
+                          Text(
+                            'Try a different keyword or select another category.',
+                            style: TextStyle(color: BfcColors.mutedText),
+                          ),
+                        ],
                       ),
-                      const SizedBox(height: 8),
-                      for (final row in rows) ...[
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            for (
-                              var i = 0;
-                              i < resp.productGridColumns;
-                              i++
-                            ) ...[
-                              if (i > 0) SizedBox(width: resp.gridSpacing),
-                              Expanded(
-                                child: i < row.length
-                                    ? BfcProductCard(
-                                        product: row[i],
-                                        onOpenDetail: () => context.push(
-                                          '/product/${row[i].id}',
-                                        ),
-                                        onQuickAdd: () => _quickAdd(row[i]),
-                                      )
-                                    : const SizedBox.shrink(),
-                              ),
-                            ],
-                          ],
+                    )
+                  : ListView(
+                      padding: EdgeInsets.fromLTRB(
+                        resp.horizontalPadding,
+                        4,
+                        resp.horizontalPadding,
+                        24,
+                      ),
+                      children: [
+                        Text(
+                          '${products.length} available items',
+                          style: Theme.of(context).textTheme.labelMedium
+                              ?.copyWith(color: BfcColors.mutedText),
                         ),
-                        SizedBox(height: resp.gridSpacing),
+                        const SizedBox(height: 8),
+                        for (final row in rows) ...[
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              for (
+                                var i = 0;
+                                i < resp.productGridColumns;
+                                i++
+                              ) ...[
+                                if (i > 0) SizedBox(width: resp.gridSpacing),
+                                Expanded(
+                                  child: i < row.length
+                                      ? BfcProductCard(
+                                          product: row[i],
+                                          onOpenDetail: () => context.push(
+                                            '/product/${row[i].id}',
+                                          ),
+                                          onQuickAdd: () => _quickAdd(row[i]),
+                                        )
+                                      : const SizedBox.shrink(),
+                                ),
+                              ],
+                            ],
+                          ),
+                          SizedBox(height: resp.gridSpacing),
+                        ],
                       ],
-                    ],
-                  ),
+                    ),
+            ),
           ),
         ],
       ),
@@ -346,12 +353,11 @@ class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
         break;
       }
     }
-    product ??= state.products.isEmpty ? null : state.products.first;
-    if (product == null) {
+    if (product == null || !product.isAvailable) {
       return const Scaffold(body: Center(child: Text('Product not found')));
     }
     final current = product;
-    final resp = BfcResponsive.of(MediaQuery.sizeOf(context).width);
+    final resp = BfcResponsive.fromContext(context);
     final activeSizes = [
       if (current.isHalfActive && current.activeHalfPricePkr != null)
         ProductSizeOption.half,
@@ -415,359 +421,73 @@ class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
             ),
           ),
           Expanded(
-            child: ListView(
-              padding: const EdgeInsets.only(bottom: 24),
-              children: [
-                Padding(
-                  padding: EdgeInsets.symmetric(
-                    horizontal: resp.horizontalPadding,
-                    vertical: 6,
-                  ),
-                  child: Column(
-                    children: [
-                      AspectRatio(
-                        aspectRatio: 1.15,
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(18),
-                          child: Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              FoodImage(
-                                visualKind:
-                                    gallery[_galleryIndex % gallery.length]
-                                        .fallbackAsset ??
-                                    current.visualKind,
-                                imageUrl:
-                                    gallery[_galleryIndex % gallery.length]
-                                        .imageUrl ??
-                                    (_galleryIndex == 0
-                                        ? current.primaryImageUrl
-                                        : null),
-                              ),
-                              if (current.discountPercent != null)
-                                Positioned(
-                                  top: 10,
-                                  left: 10,
-                                  child: BfcDiscountBadge(
-                                    text: '-${current.discountPercent}%',
-                                    containerColor: BfcColors.red,
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      if (gallery.length > 1)
-                        SizedBox(
-                          height: 72,
-                          child: ListView.separated(
-                            padding: const EdgeInsets.only(top: 10),
-                            scrollDirection: Axis.horizontal,
-                            itemCount: gallery.length,
-                            separatorBuilder: (_, _) =>
-                                const SizedBox(width: 8),
-                            itemBuilder: (context, index) => GestureDetector(
-                              onTap: () =>
-                                  setState(() => _galleryIndex = index),
-                              child: ClipRRect(
-                                borderRadius: BorderRadius.circular(10),
-                                child: SizedBox(
-                                  width: 56,
-                                  height: 56,
-                                  child: FoodImage(
-                                    visualKind:
-                                        gallery[index].fallbackAsset ??
-                                        current.visualKind,
-                                    imageUrl: gallery[index].imageUrl,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-                Padding(
-                  padding: EdgeInsets.fromLTRB(
-                    resp.horizontalPadding,
-                    12,
-                    resp.horizontalPadding,
-                    12,
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              current.name,
-                              style: Theme.of(context).textTheme.headlineLarge,
-                            ),
-                          ),
-                          if (current.isAvailable)
-                            const Row(
-                              children: [
-                                Icon(
-                                  Icons.check_circle,
-                                  size: 16,
-                                  color: BfcColors.success,
-                                ),
-                                SizedBox(width: 4),
-                                Text(
-                                  'Available',
-                                  style: TextStyle(
-                                    color: BfcColors.success,
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ],
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      Row(
-                        children: [
-                          const Icon(
-                            Icons.star,
-                            size: 16,
-                            color: BfcColors.gold,
-                          ),
-                          const SizedBox(width: 4),
-                          Text('${current.rating}'),
-                          const SizedBox(width: 14),
-                          const Icon(
-                            Icons.access_time,
-                            size: 16,
-                            color: BfcColors.mutedText,
-                          ),
-                          const SizedBox(width: 4),
-                          Text(
-                            current.prepMinutes,
-                            style: const TextStyle(color: BfcColors.mutedText),
-                          ),
-                          if (current.spiceLevel > 0) ...[
-                            const SizedBox(width: 14),
-                            for (var i = 0; i < current.spiceLevel; i++)
-                              const Icon(
-                                Icons.local_fire_department,
-                                size: 15,
-                                color: BfcColors.orange,
-                              ),
-                            Text(
-                              current.spiceLevel == 2 ? 'Spicy' : 'Mild Spice',
-                              style: const TextStyle(
-                                color: BfcColors.orange,
-                                fontSize: 11,
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        current.description,
-                        style: Theme.of(context).textTheme.bodyLarge
-                            ?.copyWith(color: BfcColors.mutedText),
-                      ),
-                      const SizedBox(height: 12),
-                      if (current.hasActiveVariants ||
-                          (current.supportsHalfAndFull &&
-                              activeSizes.isNotEmpty) ||
-                          optionConfig.visibleGroups.isNotEmpty) ...[
-                        ProductOptionPanel(
-                          sectionTitle: sectionTitle,
-                          variants: current.hasActiveVariants
-                              ? current.activeVariants
-                              : const [],
-                          selectedVariantId: selectedVariant?.id,
-                          onSelectVariant: (id) =>
-                              setState(() => _variantId = id),
-                          config: optionConfig,
-                          selection: _options,
-                          onToggleChoice: (group, choiceId) => setState(
-                            () => _options = _options.toggle(group, choiceId),
-                          ),
-                          halfFull: current.supportsHalfAndFull
-                              ? activeSizes
-                              : const [],
-                          selectedHalfFull: _size,
-                          onSelectHalfFull: (size) =>
-                              setState(() => _size = size),
-                          halfFullLabel: (size) => customerPortionLabel(
-                            storedLabel: current.labelForSize(size),
-                            half: size == ProductSizeOption.half,
-                            profile: profile,
-                          ),
-                          halfFullPrice: current.priceForSize,
-                        ),
-                        if (!canAdd)
-                          const Padding(
-                            padding: EdgeInsets.only(top: 4),
-                            child: Text(
-                              'Choose the required option before adding to cart.',
-                              style: TextStyle(
-                                color: BfcColors.red,
-                                fontSize: 12,
-                              ),
-                            ),
-                          ),
-                      ] else
-                        Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 12,
-                          ),
-                          decoration: BoxDecoration(
-                            color: BfcColors.redSoft,
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(
-                              color: BfcColors.red.withValues(alpha: 0.18),
-                            ),
-                          ),
-                          child: Row(
-                            children: [
-                              const Text('Price:'),
-                              const SizedBox(width: 10),
-                              Text(
-                                formatPkr(unitPrice),
-                                style: const TextStyle(
-                                  color: BfcColors.red,
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 18,
-                                ),
-                              ),
-                              if (current.originalPricePkr != null) ...[
-                                const SizedBox(width: 10),
-                                Text(
-                                  formatPkr(current.originalPricePkr!),
-                                  style: const TextStyle(
-                                    color: BfcColors.mutedText,
-                                    decoration: TextDecoration.lineThrough,
-                                  ),
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
-                      const SizedBox(height: 16),
-                      Row(
-                        children: [
-                          Text(
-                            'Quantity',
-                            style: Theme.of(context).textTheme.titleLarge,
-                          ),
-                          const Spacer(),
-                          BfcQuantityStepper(
-                            quantity: _qty,
-                            onDecrement: () {
-                              if (_qty > 1) setState(() => _qty--);
-                            },
-                            onIncrement: () => setState(() => _qty++),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-                for (final rule in relatedRules) ...[
-                  const Divider(),
+            child: BfcPageConstraint(
+              child: ListView(
+                padding: const EdgeInsets.only(bottom: 24),
+                children: [
                   Padding(
                     padding: EdgeInsets.symmetric(
                       horizontal: resp.horizontalPadding,
-                      vertical: 8,
+                      vertical: 6,
                     ),
-                    child: Row(
+                    child: Column(
                       children: [
-                        Expanded(
-                          child: Text(
-                            rule.sectionTitleOverride ??
-                                rule.relatedCategoryName,
-                            style: Theme.of(context).textTheme.titleMedium
-                                ?.copyWith(fontWeight: FontWeight.w700),
+                        AspectRatio(
+                          aspectRatio: 1.15,
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(18),
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                FoodImage(
+                                  visualKind:
+                                      gallery[_galleryIndex % gallery.length]
+                                          .fallbackAsset ??
+                                      current.visualKind,
+                                  imageUrl:
+                                      gallery[_galleryIndex % gallery.length]
+                                          .imageUrl ??
+                                      (_galleryIndex == 0
+                                          ? current.primaryImageUrl
+                                          : null),
+                                ),
+                                if (current.discountPercent != null)
+                                  Positioned(
+                                    top: 10,
+                                    left: 10,
+                                    child: BfcDiscountBadge(
+                                      text: '-${current.discountPercent}%',
+                                      containerColor: BfcColors.red,
+                                    ),
+                                  ),
+                              ],
+                            ),
                           ),
                         ),
-                        Text(
-                          'Swipe to explore',
-                          style: Theme.of(context).textTheme.labelSmall
-                              ?.copyWith(color: BfcColors.mutedText),
-                        ),
-                      ],
-                    ),
-                  ),
-                  SizedBox(
-                    height: 150,
-                    child: ListView(
-                      scrollDirection: Axis.horizontal,
-                      padding: EdgeInsets.symmetric(
-                        horizontal: resp.horizontalPadding,
-                      ),
-                      children: [
-                        for (final related
-                            in state.products
-                                .where(
-                                  (item) =>
-                                      item.categoryId == rule.relatedCategoryId,
-                                )
-                                .take(rule.maxProductsToDisplay))
-                          Padding(
-                            padding: const EdgeInsets.only(right: 10),
-                            child: InkWell(
-                              onTap: () =>
-                                  context.push('/product/${related.id}'),
-                              child: Container(
-                                width: 135,
-                                decoration: BoxDecoration(
-                                  color: BfcColors.white,
-                                  borderRadius: BorderRadius.circular(14),
-                                  border: Border.all(color: BfcColors.border),
-                                ),
-                                clipBehavior: Clip.antiAlias,
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    SizedBox(
-                                      height: 88,
-                                      width: 135,
-                                      child: FoodImage(
-                                        visualKind: related.visualKind,
-                                        imageUrl: related.primaryImageUrl,
-                                      ),
+                        if (gallery.length > 1)
+                          SizedBox(
+                            height: 72,
+                            child: ListView.separated(
+                              padding: const EdgeInsets.only(top: 10),
+                              scrollDirection: Axis.horizontal,
+                              itemCount: gallery.length,
+                              separatorBuilder: (_, _) =>
+                                  const SizedBox(width: 8),
+                              itemBuilder: (context, index) => GestureDetector(
+                                onTap: () =>
+                                    setState(() => _galleryIndex = index),
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(10),
+                                  child: SizedBox(
+                                    width: 56,
+                                    height: 56,
+                                    child: FoodImage(
+                                      visualKind:
+                                          gallery[index].fallbackAsset ??
+                                          current.visualKind,
+                                      imageUrl: gallery[index].imageUrl,
                                     ),
-                                    Padding(
-                                      padding: const EdgeInsets.all(8),
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          Text(
-                                            related.name,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: const TextStyle(
-                                              fontWeight: FontWeight.w700,
-                                              fontSize: 12,
-                                            ),
-                                          ),
-                                          Text(
-                                            related.hasMultipleCustomerOptions
-                                                ? 'From ${formatPkr(related.startingPricePkr)}'
-                                                : formatPkr(
-                                                    related.startingPricePkr,
-                                                  ),
-                                            style: const TextStyle(
-                                              color: BfcColors.red,
-                                              fontWeight: FontWeight.w700,
-                                              fontSize: 10,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ],
+                                  ),
                                 ),
                               ),
                             ),
@@ -775,8 +495,304 @@ class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
                       ],
                     ),
                   ),
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      resp.horizontalPadding,
+                      12,
+                      resp.horizontalPadding,
+                      12,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                current.name,
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .headlineLarge,
+                              ),
+                            ),
+                            if (current.isAvailable)
+                              const Row(
+                                children: [
+                                  Icon(
+                                    Icons.check_circle,
+                                    size: 16,
+                                    color: BfcColors.success,
+                                  ),
+                                  SizedBox(width: 4),
+                                  Text(
+                                    'Available',
+                                    style: TextStyle(
+                                      color: BfcColors.success,
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            const Icon(
+                              Icons.star,
+                              size: 16,
+                              color: BfcColors.gold,
+                            ),
+                            Text('${current.rating}'),
+                            const Icon(
+                              Icons.access_time,
+                              size: 16,
+                              color: BfcColors.mutedText,
+                            ),
+                            Text(
+                              current.prepMinutes,
+                              style: const TextStyle(
+                                color: BfcColors.mutedText,
+                              ),
+                            ),
+                            if (current.spiceLevel > 0) ...[
+                              for (var i = 0; i < current.spiceLevel; i++)
+                                const Icon(
+                                  Icons.local_fire_department,
+                                  size: 15,
+                                  color: BfcColors.orange,
+                                ),
+                              Text(
+                                current.spiceLevel == 2
+                                    ? 'Spicy'
+                                    : 'Mild Spice',
+                                style: const TextStyle(
+                                  color: BfcColors.orange,
+                                  fontSize: 11,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          current.description,
+                          style: Theme.of(context).textTheme.bodyLarge
+                              ?.copyWith(color: BfcColors.mutedText),
+                        ),
+                        const SizedBox(height: 12),
+                        if (current.hasActiveVariants ||
+                            (current.supportsHalfAndFull &&
+                                activeSizes.isNotEmpty) ||
+                            optionConfig.visibleGroups.isNotEmpty) ...[
+                          ProductOptionPanel(
+                            sectionTitle: sectionTitle,
+                            variants: current.hasActiveVariants
+                                ? current.activeVariants
+                                : const [],
+                            selectedVariantId: selectedVariant?.id,
+                            onSelectVariant: (id) =>
+                                setState(() => _variantId = id),
+                            config: optionConfig,
+                            selection: _options,
+                            onToggleChoice: (group, choiceId) => setState(
+                              () => _options = _options.toggle(group, choiceId),
+                            ),
+                            halfFull: current.supportsHalfAndFull
+                                ? activeSizes
+                                : const [],
+                            selectedHalfFull: _size,
+                            onSelectHalfFull: (size) =>
+                                setState(() => _size = size),
+                            halfFullLabel: (size) => customerPortionLabel(
+                              storedLabel: current.labelForSize(size),
+                              half: size == ProductSizeOption.half,
+                              profile: profile,
+                            ),
+                            halfFullPrice: current.priceForSize,
+                          ),
+                          if (!canAdd)
+                            const Padding(
+                              padding: EdgeInsets.only(top: 4),
+                              child: Text(
+                                'Choose the required option before adding to cart.',
+                                style: TextStyle(
+                                  color: BfcColors.red,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ),
+                        ] else
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 12,
+                            ),
+                            decoration: BoxDecoration(
+                              color: BfcColors.redSoft,
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(
+                                color: BfcColors.red.withValues(alpha: 0.18),
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                const Text('Price:'),
+                                const SizedBox(width: 10),
+                                Text(
+                                  formatPkr(unitPrice),
+                                  style: const TextStyle(
+                                    color: BfcColors.red,
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 18,
+                                  ),
+                                ),
+                                if (current.originalPricePkr != null) ...[
+                                  const SizedBox(width: 10),
+                                  Text(
+                                    formatPkr(current.originalPricePkr!),
+                                    style: const TextStyle(
+                                      color: BfcColors.mutedText,
+                                      decoration: TextDecoration.lineThrough,
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        const SizedBox(height: 16),
+                        Row(
+                          children: [
+                            Text(
+                              'Quantity',
+                              style: Theme.of(context).textTheme.titleLarge,
+                            ),
+                            const Spacer(),
+                            BfcQuantityStepper(
+                              quantity: _qty,
+                              onDecrement: () {
+                                if (_qty > 1) setState(() => _qty--);
+                              },
+                              onIncrement: () => setState(() => _qty++),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  for (final rule in relatedRules) ...[
+                    const Divider(),
+                    Padding(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: resp.horizontalPadding,
+                        vertical: 8,
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              rule.sectionTitleOverride ??
+                                  rule.relatedCategoryName,
+                              style: Theme.of(context).textTheme.titleMedium
+                                  ?.copyWith(fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                          Text(
+                            'Swipe to explore',
+                            style: Theme.of(context).textTheme.labelSmall
+                                ?.copyWith(color: BfcColors.mutedText),
+                          ),
+                        ],
+                      ),
+                    ),
+                    SizedBox(
+                      height: 150,
+                      child: ListView(
+                        scrollDirection: Axis.horizontal,
+                        padding: EdgeInsets.symmetric(
+                          horizontal: resp.horizontalPadding,
+                        ),
+                        children: [
+                          for (final related
+                              in state.products
+                                  .where(
+                                    (item) =>
+                                        item.isAvailable &&
+                                        item.categoryId ==
+                                            rule.relatedCategoryId,
+                                  )
+                                  .take(rule.maxProductsToDisplay))
+                            Padding(
+                              padding: const EdgeInsets.only(right: 10),
+                              child: InkWell(
+                                onTap: () =>
+                                    context.push('/product/${related.id}'),
+                                child: Container(
+                                  width: 135,
+                                  decoration: BoxDecoration(
+                                    color: BfcColors.white,
+                                    borderRadius: BorderRadius.circular(14),
+                                    border: Border.all(color: BfcColors.border),
+                                  ),
+                                  clipBehavior: Clip.antiAlias,
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      SizedBox(
+                                        height: 88,
+                                        width: 135,
+                                        child: FoodImage(
+                                          visualKind: related.visualKind,
+                                          imageUrl: related.primaryImageUrl,
+                                        ),
+                                      ),
+                                      Padding(
+                                        padding: const EdgeInsets.all(8),
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              related.name,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                fontWeight: FontWeight.w700,
+                                                fontSize: 12,
+                                              ),
+                                            ),
+                                            Text(
+                                              related.hasMultipleCustomerOptions
+                                                  ? 'From ${formatPkr(related.startingPricePkr)}'
+                                                  : formatPkr(
+                                                      related.startingPricePkr,
+                                                    ),
+                                              style: const TextStyle(
+                                                color: BfcColors.red,
+                                                fontWeight: FontWeight.w700,
+                                                fontSize: 10,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
           Material(
@@ -855,7 +871,11 @@ class OffersScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final state = ref.watch(appControllerProvider);
-    final resp = BfcResponsive.of(MediaQuery.sizeOf(context).width);
+    final resp = BfcResponsive.fromContext(context);
+    final visibleOffers = [
+      for (final offer in state.offers)
+        if (offer.isVisibleFor(state.products)) offer,
+    ];
     return ColoredBox(
       color: BfcColors.background,
       child: Column(
@@ -869,117 +889,125 @@ class OffersScreen extends ConsumerWidget {
             ),
           ),
           Expanded(
-            child: ListView(
-              padding: const EdgeInsets.only(bottom: 18),
-              children: [
-                Container(
-                  width: double.infinity,
-                  padding: EdgeInsets.symmetric(
-                    horizontal: resp.horizontalPadding,
-                    vertical: 12,
-                  ),
-                  decoration: const BoxDecoration(
-                    gradient: LinearGradient(
-                      colors: [
-                        BfcColors.redDark,
-                        BfcColors.red,
-                        BfcColors.redBright,
+            child: BfcPageConstraint(
+              child: ListView(
+                padding: const EdgeInsets.only(bottom: 18),
+                children: [
+                  Container(
+                    width: double.infinity,
+                    padding: EdgeInsets.symmetric(
+                      horizontal: resp.horizontalPadding,
+                      vertical: 12,
+                    ),
+                    decoration: const BoxDecoration(
+                      gradient: LinearGradient(
+                        colors: [
+                          BfcColors.redDark,
+                          BfcColors.red,
+                          BfcColors.redBright,
+                        ],
+                      ),
+                    ),
+                    child: const Column(
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              Icons.local_fire_department,
+                              color: BfcColors.gold,
+                              size: 26,
+                            ),
+                            SizedBox(width: 6),
+                            Expanded(
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  'Special Offers',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 24,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            SizedBox(width: 6),
+                            Icon(
+                              Icons.local_fire_department,
+                              color: BfcColors.gold,
+                              size: 26,
+                            ),
+                          ],
+                        ),
+                        SizedBox(height: 4),
+                        Text(
+                          'Delicious Deals Just for You!',
+                          style: TextStyle(color: Colors.white),
+                        ),
                       ],
                     ),
                   ),
-                  child: const Column(
-                    children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
+                  const SizedBox(height: 10),
+                  for (final offer in visibleOffers)
+                    Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        resp.horizontalPadding,
+                        0,
+                        resp.horizontalPadding,
+                        10,
+                      ),
+                      child: BfcOfferPromoCard(
+                        offer: offer,
+                        onOrderClick: () => context.push('/offer/${offer.id}'),
+                      ),
+                    ),
+                  Padding(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: resp.horizontalPadding,
+                    ),
+                    child: Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: BfcColors.successSoft,
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(
+                          color: BfcColors.success.withValues(alpha: 0.25),
+                        ),
+                      ),
+                      child: const Row(
                         children: [
                           Icon(
-                            Icons.local_fire_department,
-                            color: BfcColors.gold,
-                            size: 26,
+                            Icons.local_shipping,
+                            color: BfcColors.success,
+                            size: 24,
                           ),
-                          SizedBox(width: 6),
-                          Text(
-                            'Special Offers',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 24,
-                              fontWeight: FontWeight.w700,
+                          SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Free Delivery on Orders Rs. 1,500+',
+                                  style: TextStyle(
+                                    color: BfcColors.success,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                Text(
+                                  'Applied automatically at cart & checkout across eligible BFC zones.',
+                                  style: TextStyle(fontSize: 11),
+                                ),
+                              ],
                             ),
-                          ),
-                          SizedBox(width: 6),
-                          Icon(
-                            Icons.local_fire_department,
-                            color: BfcColors.gold,
-                            size: 26,
                           ),
                         ],
                       ),
-                      SizedBox(height: 4),
-                      Text(
-                        'Delicious Deals Just for You!',
-                        style: TextStyle(color: Colors.white),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 10),
-                for (final offer in state.offers)
-                  Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      resp.horizontalPadding,
-                      0,
-                      resp.horizontalPadding,
-                      10,
-                    ),
-                    child: BfcOfferPromoCard(
-                      offer: offer,
-                      onOrderClick: () => context.push('/offer/${offer.id}'),
                     ),
                   ),
-                Padding(
-                  padding: EdgeInsets.symmetric(
-                    horizontal: resp.horizontalPadding,
-                  ),
-                  child: Container(
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: BfcColors.successSoft,
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(
-                        color: BfcColors.success.withValues(alpha: 0.25),
-                      ),
-                    ),
-                    child: const Row(
-                      children: [
-                        Icon(
-                          Icons.local_shipping,
-                          color: BfcColors.success,
-                          size: 24,
-                        ),
-                        SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'Free Delivery on Orders Rs. 1,500+',
-                                style: TextStyle(
-                                  color: BfcColors.success,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              Text(
-                                'Applied automatically at cart & checkout across eligible BFC zones.',
-                                style: TextStyle(fontSize: 11),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ],
@@ -1000,12 +1028,11 @@ class OfferDetailScreen extends ConsumerWidget {
     for (final item in state.offers) {
       if (item.id == offerId) offer = item;
     }
-    offer ??= state.offers.isEmpty ? null : state.offers.first;
-    if (offer == null) {
+    if (offer == null || !offer.isVisibleFor(state.products)) {
       return const Scaffold(body: Center(child: Text('Offer not found')));
     }
     final current = offer;
-    final resp = BfcResponsive.of(MediaQuery.sizeOf(context).width);
+    final resp = BfcResponsive.fromContext(context);
     return Scaffold(
       backgroundColor: BfcColors.white,
       body: Column(
@@ -1019,123 +1046,130 @@ class OfferDetailScreen extends ConsumerWidget {
             ),
           ),
           Expanded(
-            child: ListView(
-              children: [
-                AspectRatio(
-                  aspectRatio: resp.isTabletOrLarger ? 2.2 : 16 / 9,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      FoodImage(visualKind: current.bannerKind),
-                      Positioned(
-                        top: 16,
-                        left: 16,
-                        child: Row(
-                          children: [
-                            BfcDiscountBadge(
-                              text: current.highlightBadge,
-                              containerColor: BfcColors.red,
-                            ),
-                            const SizedBox(width: 8),
-                            BfcDiscountBadge(
-                              text: 'Save ${formatPkr(current.savingsPkr)}',
-                              containerColor: BfcColors.success,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                Padding(
-                  padding: EdgeInsets.fromLTRB(
-                    resp.horizontalPadding,
-                    18,
-                    resp.horizontalPadding,
-                    18,
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        current.title,
-                        style: Theme.of(context).textTheme.headlineLarge,
-                      ),
-                      Text(
-                        current.subtitle,
-                        style: const TextStyle(color: BfcColors.orange),
-                      ),
-                      const SizedBox(height: 12),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 8,
-                        ),
-                        decoration: BoxDecoration(
-                          color: BfcColors.orangeSoft,
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Row(
-                          children: [
-                            const Icon(
-                              Icons.schedule,
-                              size: 16,
-                              color: BfcColors.orange,
-                            ),
-                            const SizedBox(width: 6),
-                            Text(
-                              current.expiryLabel,
-                              style: const TextStyle(color: BfcColors.orange),
-                            ),
-                            const SizedBox(width: 8),
-                            Text('• Code: ${current.promoCode}'),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      Text(
-                        current.description,
-                        style: const TextStyle(color: BfcColors.mutedText),
-                      ),
-                      const SizedBox(height: 14),
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(16),
-                        decoration: BoxDecoration(
-                          color: BfcColors.background,
-                          borderRadius: BorderRadius.circular(16),
-                          border: Border.all(color: BfcColors.border),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              "What's Included",
-                              style: Theme.of(context).textTheme.titleLarge,
-                            ),
-                            const SizedBox(height: 8),
-                            for (final item in current.includedItems)
-                              Padding(
-                                padding: const EdgeInsets.only(bottom: 8),
-                                child: Row(
-                                  children: [
-                                    const Icon(
-                                      Icons.check_circle,
-                                      size: 18,
-                                      color: BfcColors.success,
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Expanded(child: Text(item)),
-                                  ],
-                                ),
+            child: BfcPageConstraint(
+              child: ListView(
+                children: [
+                  AspectRatio(
+                    aspectRatio: resp.isShort
+                        ? 2.4
+                        : (resp.isTabletOrLarger ? 2.2 : 16 / 9),
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        FoodImage(visualKind: current.bannerKind),
+                        Positioned(
+                          top: 16,
+                          left: 16,
+                          right: 16,
+                          child: Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            children: [
+                              BfcDiscountBadge(
+                                text: current.highlightBadge,
+                                containerColor: BfcColors.red,
                               ),
-                          ],
+                              BfcDiscountBadge(
+                                text: 'Save ${formatPkr(current.savingsPkr)}',
+                                containerColor: BfcColors.success,
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
-              ],
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      resp.horizontalPadding,
+                      18,
+                      resp.horizontalPadding,
+                      18,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          current.title,
+                          style: Theme.of(context).textTheme.headlineLarge,
+                        ),
+                        Text(
+                          current.subtitle,
+                          style: const TextStyle(color: BfcColors.orange),
+                        ),
+                        const SizedBox(height: 12),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: BfcColors.orangeSoft,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Wrap(
+                            spacing: 8,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              const Icon(
+                                Icons.schedule,
+                                size: 16,
+                                color: BfcColors.orange,
+                              ),
+                              Text(
+                                current.expiryLabel,
+                                style: const TextStyle(color: BfcColors.orange),
+                              ),
+                              Text('• Code: ${current.promoCode}'),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        Text(
+                          current.description,
+                          style: const TextStyle(color: BfcColors.mutedText),
+                        ),
+                        const SizedBox(height: 14),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(16),
+                          decoration: BoxDecoration(
+                            color: BfcColors.background,
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: BfcColors.border),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                "What's Included",
+                                style: Theme.of(context).textTheme.titleLarge,
+                              ),
+                              const SizedBox(height: 8),
+                              for (final item in current.includedItems)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 8),
+                                  child: Row(
+                                    children: [
+                                      const Icon(
+                                        Icons.check_circle,
+                                        size: 18,
+                                        color: BfcColors.success,
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(child: Text(item)),
+                                    ],
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
           Material(
@@ -1206,7 +1240,9 @@ class DealDetailScreen extends ConsumerWidget {
     final state = ref.watch(appControllerProvider);
     LocationPromotionDeal? deal;
     for (final item in state.promotions) {
-      if (item.dealId == dealId) deal = item;
+      if (item.dealId == dealId && item.isVisibleFor(state.products)) {
+        deal = item;
+      }
     }
     return Scaffold(
       backgroundColor: BfcColors.background,
@@ -1225,7 +1261,9 @@ class DealDetailScreen extends ConsumerWidget {
                 ClipRRect(
                   borderRadius: BorderRadius.circular(18),
                   child: SizedBox(
-                    height: 180,
+                    height: BfcResponsive.fromContext(context).isShort
+                        ? 120
+                        : 180,
                     child: FoodImage(
                       visualKind: 'HERO_BANNER',
                       imageUrl: deal.coverImageUrl,

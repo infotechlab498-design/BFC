@@ -117,7 +117,11 @@ class _DeliveryAreaDialogState extends State<DeliveryAreaDialog> {
 
   Future<void> _runSearch(String value) async {
     try {
-      final results = await _search.suggest(value, city: _city.text);
+      final results = await _search.suggest(
+        value,
+        city: _city.text,
+        hint: _name.text,
+      );
       if (!mounted || _location.text.trim() != value.trim()) return;
       setState(() {
         _suggestions = results;
@@ -129,7 +133,7 @@ class _DeliveryAreaDialogState extends State<DeliveryAreaDialog> {
       setState(() {
         _searching = false;
         _suggestions = const [];
-        _error = '$error'.replaceFirst('Bad state: ', '');
+        _error = friendlyPlaceSearchError(error);
       });
     }
   }

@@ -60,7 +60,10 @@ class _MenuProductPickerSheetState extends State<MenuProductPickerSheet> {
           bottom: MediaQuery.viewInsetsOf(context).bottom + 16,
         ),
         child: SizedBox(
-          height: MediaQuery.sizeOf(context).height * 0.72,
+          height: (MediaQuery.sizeOf(context).height -
+                  MediaQuery.viewInsetsOf(context).bottom -
+                  48)
+              .clamp(220.0, MediaQuery.sizeOf(context).height * 0.72),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [

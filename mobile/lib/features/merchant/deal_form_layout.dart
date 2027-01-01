@@ -25,7 +25,7 @@ class DealFormLayout {
 
   static double popupHeight(double screenHeight) {
     final available = screenHeight - 32;
-    if (available < 360) return screenHeight;
+    if (available <= 0) return screenHeight;
     return available;
   }
 }

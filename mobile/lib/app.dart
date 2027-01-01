@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'core/routing/app_router.dart';
 import 'core/theme/bfc_theme.dart';
+import 'features/notifications/notification_watch_host.dart';
 import 'state/app_controller.dart';
 
 class BfcApp extends ConsumerWidget {
@@ -17,7 +18,9 @@ class BfcApp extends ConsumerWidget {
       theme: BfcTheme.light(),
       routerConfig: router,
       builder: (context, child) {
-        return _SnackbarHost(child: child ?? const SizedBox.shrink());
+        return NotificationWatchHost(
+          child: _SnackbarHost(child: child ?? const SizedBox.shrink()),
+        );
       },
     );
   }

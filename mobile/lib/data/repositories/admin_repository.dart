@@ -1,7 +1,9 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../core/config/app_config.dart';
+import '../../core/errors/user_facing_error.dart';
 import '../../core/firebase/firebase_admin_store.dart';
+import '../../core/network/bfc_api_client.dart';
 import '../../features/admin/admin_json.dart';
 
 class AdminRepository {
@@ -18,6 +20,17 @@ class AdminRepository {
   bool usedFirebaseFallback = false;
 
   bool get isConfigured => configuredOverride ?? AppConfig.isSupabaseConfigured;
+
+  bool _isAdminWrite(String name) {
+    return name.startsWith('admin_upsert_') ||
+        name.startsWith('admin_update_') ||
+        name.startsWith('admin_set_') ||
+        name.startsWith('admin_review_') ||
+        name.startsWith('admin_delete_') ||
+        name.startsWith('admin_create_') ||
+        name.startsWith('admin_reset_') ||
+        name.startsWith('admin_approve_');
+  }
 
   /// Live admin reads can come from Supabase or, when that fails, Firebase.
   bool get canLoadLive {
@@ -39,17 +52,56 @@ class AdminRepository {
   Future<dynamic> rpc(String name, [Map<String, dynamic>? params]) async {
     _ensureConfigured();
     final args = params ?? const <String, dynamic>{};
+    Object? supabaseError;
+    if (BfcApiClient.instance.isEnabled) {
+      final api = await BfcApiClient.instance.request(
+        'POST',
+        '/api/admin/rpc',
+        body: {'name': name, 'params': args},
+      );
+      if (api.ok) {
+        usedFirebaseFallback = false;
+        return api.data;
+      }
+      if (api.rateLimited) {
+        throw StateError(
+          api.message.trim().isEmpty
+              ? 'Too many requests. Wait a few seconds and try again.'
+              : api.message,
+        );
+      }
+      if (!api.unreachable &&
+          (api.statusCode == 401 ||
+              api.statusCode == 403 ||
+              api.statusCode == 400 ||
+              _isAdminWrite(name))) {
+        throw StateError(api.message);
+      }
+    }
     if (isConfigured) {
       try {
         final result = await _client.rpc(name, params: params);
         usedFirebaseFallback = false;
         return result;
-      } catch (_) {
-        if (!_firebase.isAvailable) rethrow;
+      } catch (error) {
+        supabaseError = error;
+        if (_isAdminWrite(name)) {
+          throw StateError(userFacingError(error));
+        }
       }
     }
-    usedFirebaseFallback = true;
-    return _firebase.handle(name, args);
+    if (_firebase.isAvailable && !_isAdminWrite(name)) {
+      try {
+        usedFirebaseFallback = true;
+        return await _firebase.handle(name, args);
+      } catch (_) {
+        usedFirebaseFallback = false;
+      }
+    }
+    if (supabaseError != null) {
+      throw StateError(userFacingError(supabaseError));
+    }
+    return const <Map<String, dynamic>>[];
   }
 
   Future<List<Map<String, dynamic>>> rpcList(
@@ -112,11 +164,35 @@ class AdminRepository {
     }
   }
 
+  Future<dynamic> _adminRpcFirst(
+    String name, [
+    Map<String, dynamic>? params,
+  ]) async {
+    final args = params ?? const <String, dynamic>{};
+    if (BfcApiClient.instance.isEnabled) {
+      final api = await BfcApiClient.instance.request(
+        'POST',
+        '/api/admin/rpc',
+        body: {'name': name, 'params': args},
+      );
+      if (api.ok) {
+        usedFirebaseFallback = false;
+        return api.data;
+      }
+      if (!api.unreachable) {
+        throw StateError(api.message);
+      }
+    }
+    final result = await _client.rpc(name, params: args);
+    usedFirebaseFallback = false;
+    return result;
+  }
+
   Future<Map<String, dynamic>> _invokeAccountRpc(
     String accountRpc,
     Map<String, dynamic> body,
   ) async {
-    final result = await _client.rpc(accountRpc, params: {'p_payload': body});
+    final result = await _adminRpcFirst(accountRpc, {'p_payload': body});
     usedFirebaseFallback = false;
     final data = adminMap(result);
     final error = '${data['error'] ?? ''}'.trim();
@@ -180,14 +256,22 @@ class AdminRepository {
     String? areaId,
     int limit = 40,
     int offset = 0,
-  }) {
-    return rpcList('admin_list_merchants', {
+  }) async {
+    final rows = await rpcList('admin_list_merchants', {
       'p_search': search.trim().isEmpty ? null : search.trim(),
       'p_status': _filter(status),
       'p_area_id': _filter(areaId),
       'p_limit': limit,
       'p_offset': offset,
     });
+    final wanted = (status ?? '').trim().toUpperCase();
+    if (wanted.isEmpty || wanted == 'ALL') {
+      return [
+        for (final row in rows)
+          if ('${row['status'] ?? ''}'.toUpperCase() != 'DEACTIVATED') row,
+      ];
+    }
+    return rows;
   }
 
   Future<void> updateMerchant(Map<String, dynamic> params) {
@@ -202,6 +286,16 @@ class AdminRepository {
     return rpc('admin_set_merchant_status', {
       'p_merchant_id': merchantId,
       'p_status': status,
+      'p_reason': reason.trim(),
+    });
+  }
+
+  Future<void> deleteMerchant(
+    String merchantId, [
+    String reason = 'Deleted from Super Admin merchants screen',
+  ]) {
+    return rpc('admin_delete_merchant', {
+      'p_merchant_id': merchantId,
       'p_reason': reason.trim(),
     });
   }
@@ -236,7 +330,7 @@ class AdminRepository {
     if (!isConfigured) {
       throw StateError('Merchant login changes require Supabase.');
     }
-    final result = await _client.rpc(name, params: params);
+    final result = await _adminRpcFirst(name, params);
     usedFirebaseFallback = false;
     final data = adminMap(result);
     final error = '${data['error'] ?? ''}'.trim();
@@ -376,16 +470,14 @@ class AdminRepository {
       'p_merchant_id': _filter(merchantId),
     };
     try {
-      await _client.rpc('admin_update_catalog_product', params: params);
-      usedFirebaseFallback = false;
+      await _adminRpcFirst('admin_update_catalog_product', params);
     } catch (error) {
       final text = '$error';
       if (!text.contains('PGRST202') && !text.contains('p_merchant_id')) {
         rethrow;
       }
       params.remove('p_merchant_id');
-      await _client.rpc('admin_update_catalog_product', params: params);
-      usedFirebaseFallback = false;
+      await _adminRpcFirst('admin_update_catalog_product', params);
     }
   }
 
@@ -393,8 +485,113 @@ class AdminRepository {
     return '${await rpc('admin_upsert_product', params)}';
   }
 
+  Future<void> setProductActive({
+    required String productId,
+    required bool active,
+    required Map<String, dynamic> upsertParams,
+  }) async {
+    _ensureConfigured();
+    if (isConfigured) {
+      try {
+        await _adminRpcFirst('admin_set_product_active', {
+          'p_product_id': productId,
+          'p_active': active,
+          'p_reason': 'Admin product activation change',
+        });
+        return;
+      } catch (error) {
+        final text = '$error';
+        if (!text.contains('PGRST202') &&
+            !text.contains('Could not find the function') &&
+            !text.contains('404')) {
+          throw StateError(userFacingError(error));
+        }
+      }
+    }
+    await upsertProduct(
+      await _activationUpsertParams(productId, active, upsertParams),
+    );
+  }
+
+  /// `admin_list_products` omits half/full/spice fields, so Activate must
+  /// reload the live product row before falling back to `admin_upsert_product`.
+  Future<Map<String, dynamic>> _activationUpsertParams(
+    String productId,
+    bool active,
+    Map<String, dynamic> fallback,
+  ) async {
+    if (!isConfigured || productId.trim().isEmpty) return fallback;
+    try {
+      final row = await _client
+          .from('products')
+          .select()
+          .eq('id', productId)
+          .maybeSingle();
+      if (row == null) return fallback;
+      final live = Map<String, dynamic>.from(row);
+      return adminProductUpsertParams(
+        row: live,
+        id: productId,
+        categoryId: adminText(live, [
+          'category_id',
+        ], '${fallback['p_category_id'] ?? ''}'),
+        name: adminText(live, ['name'], '${fallback['p_name'] ?? ''}'),
+        description: adminText(live, [
+          'description',
+        ], '${fallback['p_description'] ?? ''}'),
+        pricePkr: adminNum(live, [
+          'base_retail_price_pkr',
+        ], fallback['p_base_retail_price_pkr'] as num? ?? 0).toInt(),
+        isActive: active,
+        reason: 'Admin product activation change',
+      );
+    } catch (_) {
+      return fallback;
+    }
+  }
+
   Future<void> setAreaRetailOverride(Map<String, dynamic> params) {
     return rpc('admin_set_area_retail_override', params);
+  }
+
+  Future<void> deleteProduct(String productId, [String reason = 'Deleted from Super Admin products screen']) {
+    return rpc('admin_delete_product', {
+      'p_product_id': productId,
+      'p_reason': reason.trim(),
+    });
+  }
+
+  Future<void> deleteProducts(List<String> productIds, String reason) {
+    return rpc('admin_delete_products', {
+      'p_product_ids': productIds,
+      'p_reason': reason.trim(),
+    });
+  }
+
+  Future<void> setProductsActive({
+    required List<String> productIds,
+    required bool active,
+    String reason = 'Admin bulk product activation change',
+  }) {
+    return rpc('admin_set_products_active', {
+      'p_product_ids': productIds,
+      'p_active': active,
+      'p_reason': reason.trim(),
+    });
+  }
+
+  Future<void> setProductAreaAvailability({
+    required String productId,
+    required String areaId,
+    required bool available,
+    String reason = 'Area product availability',
+  }) {
+    return rpc('admin_set_product_area_availability', {
+      'p_product_id': productId,
+      'p_area_id': areaId,
+      'p_available': available,
+      'p_reason': reason.trim(),
+    });
   }
 
   Future<List<Map<String, dynamic>>> listPendingSupplyPrices({
@@ -496,6 +693,38 @@ class AdminRepository {
     return rpc('admin_update_order_status', {
       'p_order_id': orderId,
       'p_status': status,
+      'p_reason': reason.trim(),
+    });
+  }
+
+  Future<void> updateOrdersStatus({
+    required List<String> orderIds,
+    required String status,
+    required String reason,
+  }) async {
+    try {
+      await rpc('admin_update_orders_status', {
+        'p_order_ids': orderIds,
+        'p_status': status,
+        'p_reason': reason.trim(),
+      });
+    } catch (_) {
+      for (final orderId in orderIds) {
+        await updateOrderStatus(
+          orderId: orderId,
+          status: status,
+          reason: reason,
+        );
+      }
+    }
+  }
+
+  Future<void> deleteOrders({
+    required List<String> orderIds,
+    required String reason,
+  }) {
+    return rpc('admin_delete_orders', {
+      'p_order_ids': orderIds,
       'p_reason': reason.trim(),
     });
   }

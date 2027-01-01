@@ -37,13 +37,21 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(appControllerProvider);
-    final resp = BfcResponsive.of(MediaQuery.sizeOf(context).width);
+    final resp = BfcResponsive.fromContext(context);
     final foodProducts = state.products
-        .where((item) => item.categoryId != CategoryId.drinks)
+        .where((item) => item.isAvailable && item.categoryId != CategoryId.drinks)
         .toList();
     final drinkProducts = state.products
-        .where((item) => item.categoryId == CategoryId.drinks)
+        .where((item) => item.isAvailable && item.categoryId == CategoryId.drinks)
         .toList();
+    final visibleOffers = [
+      for (final offer in state.offers)
+        if (offer.isVisibleFor(state.products)) offer,
+    ];
+    final visibleDeals = [
+      for (final deal in state.promotions)
+        if (deal.isVisibleFor(state.products)) deal,
+    ];
     final popular = foodProducts
         .where((item) => item.isPopular)
         .take(4)
@@ -72,7 +80,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             child: Material(
               color: BfcColors.white,
               child: SizedBox(
-                height: 50,
+                height: resp.isShort ? 48 : 50,
                 child: Padding(
                   padding: EdgeInsets.only(
                     left: resp.horizontalPadding,
@@ -101,18 +109,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                   fontSize: 17,
                                   height: 1,
                                   color: Colors.white,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 7),
-                            const Flexible(
-                              child: Text(
-                                'BFCpak.com',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 14,
                                 ),
                               ),
                             ),
@@ -222,14 +218,17 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     ),
                   ),
                   const SizedBox(height: 4),
-                  if (state.promotions.isNotEmpty)
+                  if (visibleDeals.isNotEmpty)
                     _DealsCarousel(
-                      deals: state.promotions,
+                      deals: visibleDeals,
                       padding: resp.horizontalPadding,
                     )
                   else
                     _OffersCarousel(
-                      offers: state.offers.take(3).toList(),
+                      key: ValueKey(
+                        visibleOffers.take(3).map((offer) => offer.id).join(','),
+                      ),
+                      offers: visibleOffers.take(3).toList(),
                       padding: resp.horizontalPadding,
                       tablet: resp.isTabletOrLarger,
                     ),
@@ -245,12 +244,18 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               ),
               child: Row(
                 children: [
-                  if (!state.isLive) const BfcDemoTag(),
-                  const Spacer(),
-                  Text(
-                    'No login needed to browse',
-                    style: Theme.of(context).textTheme.labelSmall
-                        ?.copyWith(color: BfcColors.mutedText),
+                  if (!state.isLive)
+                    const Flexible(child: BfcDemoTag()),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      'No login needed to browse',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.end,
+                      style: Theme.of(context).textTheme.labelSmall
+                          ?.copyWith(color: BfcColors.mutedText),
+                    ),
                   ),
                 ],
               ),
@@ -360,7 +365,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   ),
                 ),
                 SizedBox(
-                  height: 268,
+                  height: resp.recommendedStripHeight,
                   child: ListView.separated(
                     padding: EdgeInsets.symmetric(
                       horizontal: resp.horizontalPadding,
@@ -438,7 +443,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   ),
                   const SizedBox(height: 6),
                   SizedBox(
-                    height: 260,
+                    height: resp.isShort ? 200 : 260,
                     child: ListView.separated(
                       padding: EdgeInsets.symmetric(
                         horizontal: resp.horizontalPadding,
@@ -655,6 +660,7 @@ class _StickyFilterDelegate extends SliverPersistentHeaderDelegate {
 
 class _OffersCarousel extends StatefulWidget {
   const _OffersCarousel({
+    super.key,
     required this.offers,
     required this.padding,
     required this.tablet,
@@ -709,7 +715,9 @@ class _OffersCarouselState extends State<_OffersCarousel> {
             onPageChanged: (value) => setState(() => _page = value),
             itemBuilder: (context, index) {
               final offer = widget.offers[index];
-              return Padding(
+              return KeyedSubtree(
+                key: ValueKey(offer.id),
+                child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 5),
                 child: InkWell(
                   onTap: () => context.push('/offer/${offer.id}'),
@@ -736,11 +744,21 @@ class _OffersCarouselState extends State<_OffersCarousel> {
                           padding: const EdgeInsets.fromLTRB(13, 10, 13, 10),
                           child: Align(
                             alignment: Alignment.centerLeft,
-                            child: SizedBox(
-                              width: MediaQuery.sizeOf(context).width * 0.62,
+                            child: LayoutBuilder(
+                              builder: (context, constraints) {
+                                final preferred =
+                                    MediaQuery.sizeOf(context).width * 0.62;
+                                final width = preferred > constraints.maxWidth
+                                    ? constraints.maxWidth
+                                    : preferred;
+                                return FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  alignment: Alignment.centerLeft,
+                                  child: SizedBox(
+                              width: width,
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
-                                mainAxisAlignment: MainAxisAlignment.center,
+                                mainAxisSize: MainAxisSize.min,
                                 children: [
                                   Wrap(
                                     spacing: 5,
@@ -771,7 +789,10 @@ class _OffersCarouselState extends State<_OffersCarousel> {
                                       fontSize: 16,
                                     ),
                                   ),
-                                  Row(
+                                  Wrap(
+                                    spacing: 6,
+                                    crossAxisAlignment:
+                                        WrapCrossAlignment.center,
                                     children: [
                                       Text(
                                         formatPkr(offer.discountedPricePkr),
@@ -780,7 +801,6 @@ class _OffersCarouselState extends State<_OffersCarousel> {
                                           fontWeight: FontWeight.w800,
                                         ),
                                       ),
-                                      const SizedBox(width: 6),
                                       Text(
                                         formatPkr(offer.originalPricePkr),
                                         style: const TextStyle(
@@ -830,12 +850,16 @@ class _OffersCarouselState extends State<_OffersCarousel> {
                                   ),
                                 ],
                               ),
+                                  ),
+                                );
+                              },
                             ),
                           ),
                         ),
                       ],
                     ),
                   ),
+                ),
                 ),
               );
             },
@@ -871,8 +895,9 @@ class _DealsCarousel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final resp = BfcResponsive.fromContext(context);
     return SizedBox(
-      height: 156,
+      height: resp.dealStripHeight,
       child: PageView.builder(
         controller: PageController(viewportFraction: 0.92),
         itemCount: deals.length,

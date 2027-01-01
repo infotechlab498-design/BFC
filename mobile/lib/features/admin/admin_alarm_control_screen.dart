@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../core/alarm/order_alarm_service.dart';
+import '../../core/errors/user_facing_error.dart';
 import '../../core/theme/bfc_colors.dart';
 import '../../data/repositories/admin_repository.dart';
 import 'admin_json.dart';
@@ -11,7 +12,8 @@ class AdminAlarmControlScreen extends StatefulWidget {
   final AdminRepository repo;
 
   @override
-  State<AdminAlarmControlScreen> createState() => _AdminAlarmControlScreenState();
+  State<AdminAlarmControlScreen> createState() =>
+      _AdminAlarmControlScreenState();
 }
 
 class _AdminAlarmControlScreenState extends State<AdminAlarmControlScreen> {
@@ -40,7 +42,11 @@ class _AdminAlarmControlScreenState extends State<AdminAlarmControlScreen> {
       _error = null;
     });
     try {
-      final merchants = await widget.repo.listMerchants(limit: 100);
+      final merchants = [
+        for (final merchant in await widget.repo.listMerchants(limit: 100))
+          if ('${merchant['status'] ?? ''}'.toUpperCase() != 'DEACTIVATED')
+            merchant,
+      ];
       final snapshot = adminMap(
         await widget.repo.rpc('admin_alarm_control_snapshot', {
           'p_merchant_id': _scope == 'global' ? null : _scope,
@@ -63,7 +69,7 @@ class _AdminAlarmControlScreenState extends State<AdminAlarmControlScreen> {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = '$error';
+        _error = userFacingError(error);
       });
     }
   }
@@ -80,15 +86,13 @@ class _AdminAlarmControlScreenState extends State<AdminAlarmControlScreen> {
         'p_override_silent_mode': _alarmStream,
       });
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Alarm settings saved.')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Alarm settings saved.')));
       await _reload();
     } catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('$error')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(userFacingError(error))));
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -105,7 +109,9 @@ class _AdminAlarmControlScreenState extends State<AdminAlarmControlScreen> {
   Future<void> _sendTest() async {
     if (_scope == 'global') {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Choose a kitchen before sending a test ring.')),
+        const SnackBar(
+          content: Text('Choose a kitchen before sending a test ring.'),
+        ),
       );
       return;
     }
@@ -128,9 +134,8 @@ class _AdminAlarmControlScreenState extends State<AdminAlarmControlScreen> {
       );
     } catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('$error')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(userFacingError(error))));
     }
   }
 
@@ -272,7 +277,9 @@ class _AdminAlarmControlScreenState extends State<AdminAlarmControlScreen> {
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('Alarm stream priority'),
-          subtitle: const Text('Use the alarm audio stream where the phone supports it'),
+          subtitle: const Text(
+            'Use the alarm audio stream where the phone supports it',
+          ),
           value: _alarmStream,
           onChanged: (value) => setState(() => _alarmStream = value),
         ),

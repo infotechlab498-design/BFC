@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 
+import '../../core/errors/user_facing_error.dart';
 import '../../core/theme/bfc_colors.dart';
 import '../../core/utils/formatters.dart';
+import '../../core/widgets/payment_provider_logo.dart';
 import '../../data/repositories/admin_repository.dart';
 import '../../domain/models/bfc_models.dart';
 import 'admin_alarm_control_screen.dart';
@@ -75,7 +77,7 @@ class AdminSectionView extends StatelessWidget {
       case AdminSection.merchantApprovals:
         return _approvals(context);
       case AdminSection.products:
-        return _products(context);
+        return _AdminProductsSection(page: this);
       case AdminSection.priceApprovals:
         return _priceApprovals(context);
       case AdminSection.dealApprovals:
@@ -89,7 +91,7 @@ class AdminSectionView extends StatelessWidget {
       case AdminSection.deliveryPricing:
         return _deliveryPricing(context);
       case AdminSection.orders:
-        return _orders(context);
+        return _AdminOrdersSection(page: this);
       case AdminSection.riders:
         return _riders(context);
       case AdminSection.customers:
@@ -416,7 +418,7 @@ class AdminSectionView extends StatelessWidget {
 
   Widget _merchants(BuildContext context) {
     return _page(
-      statuses: const ['ALL', 'ACTIVE', 'SUSPENDED', 'PENDING'],
+      statuses: const ['ALL', 'ACTIVE', 'SUSPENDED', 'PENDING', 'DEACTIVATED'],
       children: [
         AdminSearchBar(
           controller: searchController,
@@ -448,6 +450,11 @@ class AdminSectionView extends StatelessWidget {
           '${adminText(row, ['owner_name'])} • ${adminText(row, ['owner_email', 'email'], 'No login email')} • ${adminText(row, ['contact_phone', 'phone'])} • ${adminText(row, ['address'])}',
       status: statusLabel,
       onTap: () => _merchantDetails(context, row),
+      trailing: IconButton(
+        tooltip: 'Delete merchant',
+        onPressed: () => _deleteMerchant(context, row),
+        icon: const Icon(Icons.delete_outline, color: BfcColors.red),
+      ),
       actions: [
         TextButton(
           onPressed: () => _editMerchant(context, row),
@@ -526,7 +533,9 @@ class AdminSectionView extends StatelessWidget {
   }
 
   Widget _merchantFilter() {
-    final merchants = adminRows(payload.extra['merchants']);
+    final merchants = adminRows(payload.extra['merchants'])
+        .where((merchant) => adminText(merchant, ['status']).toUpperCase() != 'DEACTIVATED')
+        .toList();
     final ids = {
       for (final merchant in merchants) adminText(merchant, ['id']),
     };
@@ -577,87 +586,6 @@ class AdminSectionView extends StatelessWidget {
       return 'product markup $effective%';
     }
     return 'merchant markup $effective%';
-  }
-
-  Widget _products(BuildContext context) {
-    return _page(
-      children: [
-        AdminSearchBar(
-          controller: searchController,
-          hint: 'Search products',
-          onSubmit: onSearch,
-          trailing: FilledButton(
-            onPressed: () => _upsertProduct(context),
-            child: const Text('Add product'),
-          ),
-        ),
-        const SizedBox(height: 12),
-        _merchantFilter(),
-        const SizedBox(height: 12),
-        Wrap(
-          spacing: 8,
-          children: [
-            OutlinedButton(
-              onPressed: () => _upsertCategory(context),
-              child: const Text('Add category'),
-            ),
-          ],
-        ),
-        const SizedBox(height: 12),
-        if (payload.secondary.isNotEmpty)
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              for (final category in payload.secondary)
-                Chip(label: Text(adminText(category, ['name', 'id']))),
-            ],
-          ),
-        const SizedBox(height: 12),
-        if (payload.rows.isEmpty)
-          AdminEmptyState(
-            title: 'No products found',
-            message: merchantId.isEmpty
-                ? 'Create a catalog product to get started.'
-                : 'This merchant has no products in the catalog.',
-          )
-        else
-          for (final row in payload.rows)
-            AdminRecordCard(
-              title: adminText(row, ['name'], 'Product'),
-              subtitle:
-                  '${adminText(row, ['merchant_name'], 'Platform catalog')} • ${adminText(row, ['category_id', 'category_name'])} • ${adminPkr(row, ['merchant_price_pkr', 'base_retail_price_pkr', 'retail_price_pkr'])} • ${_markupLabel(row)}',
-              status: adminBool(row, 'is_active', true) ? 'ACTIVE' : 'INACTIVE',
-              trailing: IconButton(
-                tooltip: 'Edit product',
-                onPressed: () => _editCatalogProduct(context, row),
-                icon: const Icon(Icons.edit_outlined),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => _editCatalogProduct(context, row),
-                  child: const Text('Edit'),
-                ),
-                TextButton(
-                  onPressed: () => _toggleProduct(context, row),
-                  child: Text(
-                    adminBool(row, 'is_active', true)
-                        ? 'Deactivate'
-                        : 'Activate',
-                  ),
-                ),
-                TextButton(
-                  onPressed: () => _gallery(context, row),
-                  child: const Text('Gallery'),
-                ),
-                TextButton(
-                  onPressed: () => _areaOverride(context, row),
-                  child: const Text('Area override'),
-                ),
-              ],
-            ),
-      ],
-    );
   }
 
   Widget _priceApprovals(BuildContext context) {
@@ -867,6 +795,10 @@ class AdminSectionView extends StatelessWidget {
               subtitle:
                   '${adminText(row, ['account_title'])} • ${adminText(row, ['account_number'])} • ${adminText(row, ['iban'])}\n${adminText(row, ['instructions'])}',
               status: adminBool(row, 'is_enabled') ? 'ENABLED' : 'DISABLED',
+              trailing: PaymentProviderLogo(
+                providerId: adminText(row, ['id', 'provider_id', 'provider']),
+                height: 28,
+              ),
               actions: [
                 TextButton(
                   onPressed: () => _editPaymentAccount(context, row),
@@ -959,61 +891,6 @@ class AdminSectionView extends StatelessWidget {
             subtitle:
                 '${adminText(row, ['changed_by_email'])} • ${adminText(row, ['reason'])} • ${adminText(row, ['created_label'])}',
           ),
-      ],
-    );
-  }
-
-  Widget _orders(BuildContext context) {
-    return _page(
-      statuses: const [
-        'ALL',
-        'AWAITING_PAYMENT',
-        'AWAITING_ADMIN_APPROVAL',
-        'PLACED',
-        'PREPARING',
-        'OUT_FOR_DELIVERY',
-        'DELIVERED',
-        'CANCELLED',
-      ],
-      children: [
-        AdminSearchBar(
-          controller: searchController,
-          hint: 'Search orders',
-          onSubmit: onSearch,
-        ),
-        const SizedBox(height: 16),
-        if (payload.rows.isEmpty)
-          const AdminEmptyState(
-            title: 'No orders found',
-            message:
-                'Marketplace orders matching this filter will appear here.',
-          )
-        else
-          for (final row in payload.rows)
-            AdminRecordCard(
-              title: adminText(row, ['order_code', 'id'], 'Order'),
-              subtitle:
-                  '${adminText(row, ['customer_name'])} • ${adminText(row, ['merchant_display_label', 'merchant_name'])} • ${adminPkr(row, ['total_pkr'])} • rider ${adminText(row, ['rider_name', 'rider_id'], 'unassigned')}',
-              status: adminText(row, ['status']),
-              actions: [
-                TextButton(
-                  onPressed: () => _orderDetails(context, row),
-                  child: const Text('Details'),
-                ),
-                TextButton(
-                  onPressed: () => _dispatch(context, row),
-                  child: const Text('Approve & dispatch'),
-                ),
-                TextButton(
-                  onPressed: () => _reassign(context, row),
-                  child: const Text('Reassign rider'),
-                ),
-                TextButton(
-                  onPressed: () => _updateOrder(context, row),
-                  child: const Text('Update status'),
-                ),
-              ],
-            ),
       ],
     );
   }
@@ -1758,8 +1635,35 @@ class AdminSectionView extends StatelessWidget {
         ),
       );
     } catch (error) {
-      if (context.mounted) showAdminSnack(context, '$error');
+      if (context.mounted) showAdminSnack(context, userFacingError(error));
     }
+  }
+
+  Future<void> _deleteMerchant(
+    BuildContext context,
+    Map<String, dynamic> row,
+  ) async {
+    final name = adminText(row, ['name', 'public_display_label'], 'this merchant');
+    final ok = await confirmAdminAction(
+      context,
+      title: 'Delete this merchant?',
+      message:
+          'Delete $name and remove it from the marketplace. Active orders or unpaid merchant balances block this. Order history is kept when the kitchen has already traded.',
+      confirmLabel: 'Delete',
+    );
+    if (!ok || !context.mounted) return;
+    final reason = await promptAdminText(
+      context,
+      title: 'Delete reason',
+      hint: 'Reason (at least 3 characters)',
+    );
+    if (reason == null || reason.trim().length < 3 || !context.mounted) return;
+    await runAdminAction(
+      context,
+      () => repo.deleteMerchant(adminText(row, ['id']), reason),
+      onSuccess: onReload,
+      successMessage: 'Merchant deleted.',
+    );
   }
 
   Future<void> _merchantStatus(
@@ -1962,17 +1866,17 @@ class AdminSectionView extends StatelessWidget {
     if (form == null || !context.mounted) return;
     await runAdminAction(
       context,
-      () => repo.upsertProduct({
-        'p_id': form['id'],
-        'p_category_id': form['category_id'],
-        'p_name': form['name'],
-        'p_description': adminText(row ?? {}, ['description']),
-        'p_image_key': adminText(row ?? {}, ['image_key'], 'PIZZA_TIKKA'),
-        'p_base_retail_price_pkr': int.tryParse(form['price'] ?? '') ?? 0,
-        'p_is_available': true,
-        'p_is_active': true,
-        'p_reason': 'Admin product update',
-      }),
+      () => repo.upsertProduct(
+        adminProductUpsertParams(
+          row: row,
+          id: form['id'] ?? '',
+          categoryId: form['category_id'] ?? '',
+          name: form['name'] ?? '',
+          description: adminText(row ?? {}, ['description']),
+          pricePkr: int.tryParse(form['price'] ?? '') ?? 0,
+          isActive: true,
+        ),
+      ),
       onSuccess: onReload,
     );
   }
@@ -1981,23 +1885,23 @@ class AdminSectionView extends StatelessWidget {
     BuildContext context,
     Map<String, dynamic> row,
   ) async {
-    await runAdminAction(
-      context,
-      () => repo.upsertProduct({
-        'p_id': adminText(row, ['id']),
-        'p_category_id': adminText(row, ['category_id']),
-        'p_name': adminText(row, ['name']),
-        'p_description': adminText(row, ['description']),
-        'p_image_key': adminText(row, ['image_key'], 'PIZZA_TIKKA'),
-        'p_base_retail_price_pkr': adminNum(row, [
-          'base_retail_price_pkr',
-        ]).toInt(),
-        'p_is_available': !adminBool(row, 'is_active', true),
-        'p_is_active': !adminBool(row, 'is_active', true),
-        'p_reason': 'Admin product activation change',
-      }),
-      onSuccess: onReload,
-    );
+    await runAdminAction(context, () {
+      final nextActive = !adminBool(row, 'is_active', true);
+      return repo.setProductActive(
+        productId: adminText(row, ['id']),
+        active: nextActive,
+        upsertParams: adminProductUpsertParams(
+          row: row,
+          id: adminText(row, ['id']),
+          categoryId: adminText(row, ['category_id']),
+          name: adminText(row, ['name']),
+          description: adminText(row, ['description']),
+          pricePkr: adminNum(row, ['base_retail_price_pkr']).toInt(),
+          isActive: nextActive,
+          reason: 'Admin product activation change',
+        ),
+      );
+    }, onSuccess: onReload);
   }
 
   Future<void> _gallery(BuildContext context, Map<String, dynamic> row) async {
@@ -2024,33 +1928,114 @@ class AdminSectionView extends StatelessWidget {
         ),
       );
     } catch (error) {
-      if (context.mounted) showAdminSnack(context, '$error');
+      if (context.mounted) showAdminSnack(context, userFacingError(error));
     }
+  }
+
+  Future<void> _deleteProducts(
+    BuildContext context,
+    List<Map<String, dynamic>> rows,
+  ) async {
+    if (rows.isEmpty) return;
+    final names = [
+      for (final row in rows) adminText(row, ['name', 'id'], 'product'),
+    ];
+    final ok = await confirmAdminAction(
+      context,
+      title: rows.length == 1 ? 'Delete this product?' : 'Delete selected products?',
+      message: rows.length == 1
+          ? 'Delete ${names.first}. Products that already appear on orders stay hidden instead of being removed.'
+          : 'Delete ${rows.length} selected products. Products that already appear on orders stay hidden instead of being removed.',
+      confirmLabel: 'Delete',
+    );
+    if (!ok || !context.mounted) return;
+    final reason = await promptAdminText(
+      context,
+      title: 'Delete reason',
+      hint: 'Reason (at least 3 characters)',
+    );
+    if (reason == null || reason.trim().length < 3 || !context.mounted) return;
+    final ids = [
+      for (final row in rows) adminText(row, ['id']),
+    ].where((id) => id.isNotEmpty).toList();
+    await runAdminAction(
+      context,
+      () => ids.length == 1
+          ? repo.deleteProduct(ids.first, reason)
+          : repo.deleteProducts(ids, reason),
+      onSuccess: onReload,
+      successMessage: rows.length == 1 ? 'Product deleted.' : 'Selected products deleted.',
+    );
+  }
+
+  Future<void> _bulkInactive(
+    BuildContext context,
+    List<Map<String, dynamic>> rows,
+  ) async {
+    if (rows.isEmpty) return;
+    final ok = await confirmAdminAction(
+      context,
+      title: 'Deactivate selected products?',
+      message: 'Deactivate ${rows.length} selected product(s). Customers will stop seeing them.',
+      confirmLabel: 'Deactivate',
+    );
+    if (!ok || !context.mounted) return;
+    final ids = [
+      for (final row in rows) adminText(row, ['id']),
+    ].where((id) => id.isNotEmpty).toList();
+    await runAdminAction(
+      context,
+      () => repo.setProductsActive(productIds: ids, active: false),
+      onSuccess: onReload,
+      successMessage: 'Selected products deactivated.',
+    );
   }
 
   Future<void> _areaOverride(
     BuildContext context,
     Map<String, dynamic> row,
   ) async {
-    final form = await promptAdminForm(
-      context,
-      title: 'Area retail override',
-      fields: const [
-        AdminFormField(key: 'area_id', label: 'Area id'),
-        AdminFormField(key: 'price', label: 'Standard price PKR'),
-      ],
+    final areas = payload.tertiary;
+    final result = await showDialog<Map<String, String>>(
+      context: context,
+      builder: (context) => _AreaAvailabilityDialog(
+        productName: adminText(row, ['name'], 'Product'),
+        areas: areas,
+      ),
     );
-    if (form == null || !context.mounted) return;
+    if (result == null || !context.mounted) return;
+    final areaId = (result['area_id'] ?? '').trim();
+    final available = result['available'] != 'false';
+    final price = int.tryParse(result['price'] ?? '');
+    if (areaId.isEmpty) {
+      showAdminSnack(context, 'Choose a delivery area.');
+      return;
+    }
     await runAdminAction(
       context,
-      () => repo.setAreaRetailOverride({
-        'p_area_id': form['area_id'],
-        'p_product_id': adminText(row, ['id']),
-        'p_standard_price_pkr': int.tryParse(form['price'] ?? ''),
-        'p_is_active': true,
-        'p_reason': 'Area retail price override',
-      }),
+      () async {
+        await repo.setProductAreaAvailability(
+          productId: adminText(row, ['id']),
+          areaId: areaId,
+          available: available,
+          reason: available
+              ? 'Product available in area'
+              : 'Product hidden from customers in this area',
+        );
+        if (available && price != null) {
+          await repo.setAreaRetailOverride({
+            'p_area_id': areaId,
+            'p_product_id': adminText(row, ['id']),
+            'p_standard_price_pkr': price,
+            'p_is_active': true,
+            'p_reason': 'Area retail price override',
+          });
+        }
+      },
       onSuccess: onReload,
+      successMessage: available
+          ? 'Product is available in that area.'
+          : 'Product is hidden from customers in that area.',
     );
   }
 
@@ -2204,7 +2189,7 @@ class AdminSectionView extends StatelessWidget {
         ),
       );
     } catch (error) {
-      if (context.mounted) showAdminSnack(context, '$error');
+      if (context.mounted) showAdminSnack(context, userFacingError(error));
     }
   }
 
@@ -2386,16 +2371,48 @@ class AdminSectionView extends StatelessWidget {
   }
 
   Future<void> _dispatch(BuildContext context, Map<String, dynamic> row) async {
+    final orderId = adminOrderId(row);
+    if (orderId.isEmpty) {
+      showAdminSnack(context, 'This order is missing its id.');
+      return;
+    }
     final ok = await confirmAdminAction(
       context,
       title: 'Approve and dispatch?',
-      message: 'Prepaid orders must already be verified.',
+      message:
+          'Approving marks this payment as received and sends the order to the kitchen. Extra payment checks can be handled manually.',
     );
     if (!ok || !context.mounted) return;
     await runAdminAction(
       context,
-      () => repo.approveAndDispatch(adminText(row, ['id'])),
+      () async {
+        // Additional prepaid verification stays available on Payments.
+        // Approve & dispatch currently marks the payment as received in SQL.
+        // admin_verify_prepaid_payment still requires a submitted proof, so it
+        // cannot be used as the dispatch gate for AWAITING_PAYMENT orders.
+        // final paymentMethod = adminText(row, ['payment_method']).toUpperCase();
+        // final paymentStatus = adminText(row, ['payment_status']).toUpperCase();
+        // if (paymentMethod == 'PREPAID' &&
+        //     paymentStatus != 'PAYMENT_VERIFIED' &&
+        //     paymentStatus != 'SETTLED') {
+        //   final existingRef = adminText(row, [
+        //     'payment_reference',
+        //     'transaction_reference',
+        //   ]);
+        //   final orderCode = adminText(row, ['order_code'], orderId);
+        //   await repo.verifyPrepaid(
+        //     orderId: orderId,
+        //     transactionReference: existingRef.length >= 3
+        //         ? existingRef
+        //         : 'ADMIN-$orderCode',
+        //     amountPaidPkr: adminNum(row, ['total_pkr']).toInt(),
+        //     notes: 'Admin approved dispatch and marked payment received',
+        //   );
+        // }
+        await repo.approveAndDispatch(orderId);
+      },
       onSuccess: onReload,
+      successMessage: 'Order approved and dispatched.',
     );
   }
 
@@ -2412,11 +2429,93 @@ class AdminSectionView extends StatelessWidget {
     await runAdminAction(
       context,
       () => repo.reassignOrderRider(
-        orderId: adminText(row, ['id']),
+        orderId: adminOrderId(row),
         riderId: form['rider_id'] ?? '',
         reason: form['reason'] ?? '',
       ),
       onSuccess: onReload,
+    );
+  }
+
+  Future<void> _closeOrders(
+    BuildContext context,
+    List<Map<String, dynamic>> rows, {
+    required String status,
+  }) async {
+    final ids = [
+      for (final row in rows)
+        if (adminOrderId(row).isNotEmpty) adminOrderId(row),
+    ];
+    if (ids.isEmpty) {
+      showAdminSnack(context, 'Select at least one order.');
+      return;
+    }
+    final verb = status == 'REJECTED' ? 'Reject' : 'Cancel';
+    final form = await promptAdminForm(
+      context,
+      title: '$verb ${ids.length} order${ids.length == 1 ? '' : 's'}',
+      fields: const [AdminFormField(key: 'reason', label: 'Reason')],
+    );
+    if (form == null || !context.mounted) return;
+    await runAdminAction(
+      context,
+      () => repo.updateOrdersStatus(
+        orderIds: ids,
+        status: status,
+        reason: form['reason'] ?? '',
+      ),
+      onSuccess: onReload,
+      successMessage: status == 'REJECTED'
+          ? 'Selected orders rejected.'
+          : 'Selected orders cancelled.',
+    );
+  }
+
+  Future<void> _deleteOrders(
+    BuildContext context,
+    List<Map<String, dynamic>> rows,
+  ) async {
+    final ids = [
+      for (final row in rows)
+        if (adminOrderId(row).isNotEmpty) adminOrderId(row),
+    ];
+    if (ids.isEmpty) {
+      showAdminSnack(context, 'Select at least one order.');
+      return;
+    }
+    final blocked = [
+      for (final row in rows)
+        if (!const {'CANCELLED', 'REJECTED'}.contains(
+          adminText(row, ['status']).toUpperCase(),
+        ))
+          adminText(row, ['order_code', 'id'], 'Order'),
+    ];
+    if (blocked.isNotEmpty) {
+      showAdminSnack(
+        context,
+        'Cancel or reject ${blocked.join(', ')} before deleting.',
+      );
+      return;
+    }
+    final form = await promptAdminForm(
+      context,
+      title: 'Delete ${ids.length} order${ids.length == 1 ? '' : 's'}',
+      fields: const [AdminFormField(key: 'reason', label: 'Reason')],
+    );
+    if (form == null || !context.mounted) return;
+    final ok = await confirmAdminAction(
+      context,
+      title: 'Delete selected orders?',
+      message:
+          'This permanently removes cancelled or rejected orders from the live list.',
+      confirmLabel: 'Delete',
+    );
+    if (!ok || !context.mounted) return;
+    await runAdminAction(
+      context,
+      () => repo.deleteOrders(orderIds: ids, reason: form['reason'] ?? ''),
+      onSuccess: onReload,
+      successMessage: 'Selected orders deleted.',
     );
   }
 
@@ -2436,7 +2535,7 @@ class AdminSectionView extends StatelessWidget {
     await runAdminAction(
       context,
       () => repo.updateOrderStatus(
-        orderId: adminText(row, ['id']),
+        orderId: adminOrderId(row),
         status: form['status'] ?? '',
         reason: form['reason'] ?? '',
       ),
@@ -2537,7 +2636,7 @@ class AdminSectionView extends StatelessWidget {
         ),
       );
     } catch (error) {
-      if (context.mounted) showAdminSnack(context, '$error');
+      if (context.mounted) showAdminSnack(context, userFacingError(error));
     }
   }
 
@@ -2707,7 +2806,7 @@ class AdminSectionView extends StatelessWidget {
         ),
       );
     } catch (error) {
-      if (context.mounted) showAdminSnack(context, '$error');
+      if (context.mounted) showAdminSnack(context, userFacingError(error));
     }
   }
 
@@ -2993,7 +3092,7 @@ class _AdminChatsPanelState extends State<AdminChatsPanel> {
       final messages = await widget.repo.supportMessages(uid);
       if (mounted) setState(() => _messages = messages);
     } catch (error) {
-      if (mounted) showAdminSnack(context, '$error');
+      if (mounted) showAdminSnack(context, userFacingError(error));
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -3223,7 +3322,7 @@ class _AdminProductEditDialogState extends State<_AdminProductEditDialog> {
       if (mounted) {
         setState(() {
           _saving = false;
-          _error = '$error';
+          _error = userFacingError(error);
         });
       }
     }
@@ -3331,6 +3430,445 @@ class _AdminProductEditDialogState extends State<_AdminProductEditDialog> {
         FilledButton(
           onPressed: _saving ? null : _save,
           child: Text(_saving ? 'Saving' : 'Save'),
+        ),
+      ],
+    );
+  }
+}
+
+class _AdminOrdersSection extends StatefulWidget {
+  const _AdminOrdersSection({required this.page});
+
+  final AdminSectionView page;
+
+  @override
+  State<_AdminOrdersSection> createState() => _AdminOrdersSectionState();
+}
+
+class _AdminOrdersSectionState extends State<_AdminOrdersSection> {
+  final Set<String> _selected = <String>{};
+
+  AdminSectionView get page => widget.page;
+
+  List<Map<String, dynamic>> get _selectedRows => [
+    for (final row in page.payload.rows)
+      if (_selected.contains(adminOrderId(row))) row,
+  ];
+
+  void _toggle(String id, bool selected) {
+    setState(() {
+      if (selected) {
+        _selected.add(id);
+      } else {
+        _selected.remove(id);
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = page.payload.rows;
+    final allSelected =
+        rows.isNotEmpty &&
+        rows.every((row) => _selected.contains(adminOrderId(row)));
+    return page._page(
+      statuses: const [
+        'ALL',
+        'AWAITING_PAYMENT',
+        'AWAITING_ADMIN_APPROVAL',
+        'PLACED',
+        'PREPARING',
+        'OUT_FOR_DELIVERY',
+        'DELIVERED',
+        'CANCELLED',
+        'REJECTED',
+      ],
+      children: [
+        AdminSearchBar(
+          controller: page.searchController,
+          hint: 'Search orders',
+          onSubmit: page.onSearch,
+        ),
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            FilterChip(
+              label: Text(allSelected ? 'Clear selection' : 'Select all'),
+              selected: allSelected,
+              onSelected: (_) {
+                setState(() {
+                  if (allSelected) {
+                    _selected.clear();
+                  } else {
+                    _selected
+                      ..clear()
+                      ..addAll([
+                        for (final row in rows) adminOrderId(row),
+                      ]..removeWhere((id) => id.isEmpty));
+                  }
+                });
+              },
+            ),
+            OutlinedButton(
+              onPressed: _selectedRows.isEmpty
+                  ? null
+                  : () => page._closeOrders(
+                      context,
+                      _selectedRows,
+                      status: 'CANCELLED',
+                    ),
+              child: const Text('Cancel selected'),
+            ),
+            OutlinedButton(
+              onPressed: _selectedRows.isEmpty
+                  ? null
+                  : () => page._closeOrders(
+                      context,
+                      _selectedRows,
+                      status: 'REJECTED',
+                    ),
+              child: const Text('Reject selected'),
+            ),
+            FilledButton(
+              onPressed: _selectedRows.isEmpty
+                  ? null
+                  : () => page._deleteOrders(context, _selectedRows),
+              child: const Text('Delete selected'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 16),
+        if (rows.isEmpty)
+          const AdminEmptyState(
+            title: 'No orders found',
+            message:
+                'Marketplace orders matching this filter will appear here.',
+          )
+        else
+          for (final row in rows)
+            AdminRecordCard(
+              title: adminText(row, ['order_code', 'id'], 'Order'),
+              subtitle:
+                  '${adminText(row, ['customer_name'])} • ${adminText(row, ['merchant_display_label', 'merchant_name'])} • ${adminPkr(row, ['total_pkr'])} • rider ${adminText(row, ['rider_name', 'rider_id'], 'unassigned')}',
+              status: adminText(row, ['status']),
+              leading: Checkbox(
+                value: _selected.contains(adminOrderId(row)),
+                onChanged: (value) =>
+                    _toggle(adminOrderId(row), value ?? false),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => page._orderDetails(context, row),
+                  child: const Text('Details'),
+                ),
+                TextButton(
+                  onPressed: () => page._dispatch(context, row),
+                  child: const Text('Approve & dispatch'),
+                ),
+                TextButton(
+                  onPressed: () => page._reassign(context, row),
+                  child: const Text('Reassign rider'),
+                ),
+                TextButton(
+                  onPressed: () => page._updateOrder(context, row),
+                  child: const Text('Update status'),
+                ),
+                TextButton(
+                  onPressed: () => page._closeOrders(
+                    context,
+                    [row],
+                    status: 'CANCELLED',
+                  ),
+                  child: const Text('Cancel'),
+                ),
+                TextButton(
+                  onPressed: () => page._closeOrders(
+                    context,
+                    [row],
+                    status: 'REJECTED',
+                  ),
+                  child: const Text('Reject'),
+                ),
+                TextButton(
+                  onPressed: () => page._deleteOrders(context, [row]),
+                  child: const Text('Delete'),
+                ),
+              ],
+            ),
+      ],
+    );
+  }
+}
+
+class _AdminProductsSection extends StatefulWidget {
+  const _AdminProductsSection({required this.page});
+
+  final AdminSectionView page;
+
+  @override
+  State<_AdminProductsSection> createState() => _AdminProductsSectionState();
+}
+
+class _AdminProductsSectionState extends State<_AdminProductsSection> {
+  final Set<String> _selected = <String>{};
+
+  AdminSectionView get page => widget.page;
+
+  List<Map<String, dynamic>> get _selectedRows => [
+    for (final row in page.payload.rows)
+      if (_selected.contains(adminText(row, ['id']))) row,
+  ];
+
+  void _toggle(String id, bool selected) {
+    setState(() {
+      if (selected) {
+        _selected.add(id);
+      } else {
+        _selected.remove(id);
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = page.payload.rows;
+    final allSelected =
+        rows.isNotEmpty &&
+        rows.every((row) => _selected.contains(adminText(row, ['id'])));
+    return page._page(
+      children: [
+        AdminSearchBar(
+          controller: page.searchController,
+          hint: 'Search products',
+          onSubmit: page.onSearch,
+          trailing: FilledButton(
+            onPressed: () => page._upsertProduct(context),
+            child: const Text('Add product'),
+          ),
+        ),
+        const SizedBox(height: 12),
+        page._merchantFilter(),
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            OutlinedButton(
+              onPressed: () => page._upsertCategory(context),
+              child: const Text('Add category'),
+            ),
+            FilterChip(
+              label: Text(allSelected ? 'Clear selection' : 'Select all'),
+              selected: allSelected,
+              onSelected: (_) {
+                setState(() {
+                  if (allSelected) {
+                    _selected.clear();
+                  } else {
+                    _selected
+                      ..clear()
+                      ..addAll([
+                        for (final row in rows) adminText(row, ['id']),
+                      ]);
+                  }
+                });
+              },
+            ),
+            OutlinedButton(
+              onPressed: _selectedRows.isEmpty
+                  ? null
+                  : () => page._bulkInactive(context, _selectedRows),
+              child: const Text('Deactivate selected'),
+            ),
+            FilledButton(
+              onPressed: _selectedRows.isEmpty
+                  ? null
+                  : () => page._deleteProducts(context, _selectedRows),
+              child: const Text('Delete selected'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        if (page.payload.secondary.isNotEmpty)
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final category in page.payload.secondary)
+                Chip(label: Text(adminText(category, ['name', 'id']))),
+            ],
+          ),
+        const SizedBox(height: 12),
+        if (rows.isEmpty)
+          AdminEmptyState(
+            title: 'No products found',
+            message: page.merchantId.isEmpty
+                ? 'Create a catalog product to get started.'
+                : page.searchController.text.trim().isEmpty
+                ? 'This merchant has no products in the catalog.'
+                : 'This merchant has no products matching the current search.',
+          )
+        else
+          for (final row in rows)
+            AdminRecordCard(
+              title: adminText(row, ['name'], 'Product'),
+              subtitle:
+                  '${adminText(row, ['merchant_name'], 'Platform catalog')} • ${adminText(row, ['category_id', 'category_name'])} • ${adminPkr(row, ['merchant_price_pkr', 'base_retail_price_pkr', 'retail_price_pkr'])} • ${page._markupLabel(row)}',
+              status: adminBool(row, 'is_active', true) ? 'ACTIVE' : 'INACTIVE',
+              leading: Checkbox(
+                value: _selected.contains(adminText(row, ['id'])),
+                onChanged: (value) =>
+                    _toggle(adminText(row, ['id']), value ?? false),
+              ),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    tooltip: 'Edit product',
+                    onPressed: () => page._editCatalogProduct(context, row),
+                    icon: const Icon(Icons.edit_outlined),
+                  ),
+                  IconButton(
+                    tooltip: 'Delete product',
+                    onPressed: () => page._deleteProducts(context, [row]),
+                    icon: const Icon(Icons.delete_outline, color: BfcColors.red),
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => page._editCatalogProduct(context, row),
+                  child: const Text('Edit'),
+                ),
+                TextButton(
+                  onPressed: () => page._toggleProduct(context, row),
+                  child: Text(
+                    adminBool(row, 'is_active', true)
+                        ? 'Deactivate'
+                        : 'Activate',
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => page._gallery(context, row),
+                  child: const Text('Gallery'),
+                ),
+                TextButton(
+                  onPressed: () => page._areaOverride(context, row),
+                  child: const Text('Area availability'),
+                ),
+              ],
+            ),
+      ],
+    );
+  }
+}
+
+class _AreaAvailabilityDialog extends StatefulWidget {
+  const _AreaAvailabilityDialog({
+    required this.productName,
+    required this.areas,
+  });
+
+  final String productName;
+  final List<Map<String, dynamic>> areas;
+
+  @override
+  State<_AreaAvailabilityDialog> createState() => _AreaAvailabilityDialogState();
+}
+
+class _AreaAvailabilityDialogState extends State<_AreaAvailabilityDialog> {
+  late String _areaId;
+  bool _available = true;
+  final _price = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    _areaId = widget.areas.isEmpty
+        ? ''
+        : adminText(widget.areas.first, ['id']);
+  }
+
+  @override
+  void dispose() {
+    _price.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text('Area availability · ${widget.productName}'),
+      content: SizedBox(
+        width: 420,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (widget.areas.isEmpty)
+              const Text('No delivery areas are loaded.')
+            else
+              DropdownButtonFormField<String>(
+                initialValue: _areaId.isEmpty ? null : _areaId,
+                decoration: const InputDecoration(
+                  labelText: 'Delivery area',
+                  border: OutlineInputBorder(),
+                ),
+                items: [
+                  for (final area in widget.areas)
+                    DropdownMenuItem(
+                      value: adminText(area, ['id']),
+                      child: Text(
+                        adminText(area, ['display_label', 'name', 'id']),
+                      ),
+                    ),
+                ],
+                onChanged: (value) {
+                  if (value == null) return;
+                  setState(() => _areaId = value);
+                },
+              ),
+            const SizedBox(height: 12),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Available to customers in this area'),
+              subtitle: const Text(
+                'Turn this off to hide the product from the customer app in the selected area.',
+              ),
+              value: _available,
+              onChanged: (value) => setState(() => _available = value),
+            ),
+            if (_available) ...[
+              const SizedBox(height: 8),
+              TextField(
+                controller: _price,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: 'Optional area price PKR',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: _areaId.isEmpty
+              ? null
+              : () => Navigator.pop(context, {
+                  'area_id': _areaId,
+                  'available': _available ? 'true' : 'false',
+                  'price': _price.text.trim(),
+                }),
+          child: const Text('Save'),
         ),
       ],
     );

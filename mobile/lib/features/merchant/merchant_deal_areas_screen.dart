@@ -83,11 +83,18 @@ class MerchantDealAreasScreen extends ConsumerWidget {
             style: TextStyle(fontWeight: FontWeight.w800),
           ),
           actions: [
-            TextButton.icon(
-              onPressed: () => _addArea(context, ref),
-              icon: const Icon(Icons.add_location_alt_outlined),
-              label: const Text('Add area'),
-            ),
+            if (MediaQuery.sizeOf(context).width < 400)
+              IconButton(
+                tooltip: 'Add area',
+                onPressed: () => _addArea(context, ref),
+                icon: const Icon(Icons.add_location_alt_outlined),
+              )
+            else
+              TextButton.icon(
+                onPressed: () => _addArea(context, ref),
+                icon: const Icon(Icons.add_location_alt_outlined),
+                label: const Text('Add area'),
+              ),
           ],
         ),
         body: ListView(

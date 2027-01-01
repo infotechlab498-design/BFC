@@ -27,13 +27,13 @@ void main() {
         child: const BfcApp(),
       ),
     );
-    expect(find.text('BFCpak.com • Pakistan'), findsOneWidget);
     expect(find.text('Tap to continue'), findsOneWidget);
+    expect(find.text('BFCpak.com • Pakistan'), findsNothing);
 
     await tester.tap(find.text('Tap to continue'));
     await tester.pumpAndSettle();
 
-    expect(find.text('BFCpak.com'), findsWidgets);
+    expect(find.text('BFCpak.com'), findsNothing);
     expect(find.text('Home'), findsWidgets);
     expect(find.text('Categories'), findsWidgets);
     expect(find.text('Special Offers'), findsWidgets);

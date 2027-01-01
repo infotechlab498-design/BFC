@@ -107,10 +107,14 @@ class BfcPrimaryButton extends StatelessWidget {
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Text(
-              text,
-              style: Theme.of(context).textTheme.labelLarge
-                  ?.copyWith(color: Colors.white),
+            Flexible(
+              child: Text(
+                text,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.labelLarge
+                    ?.copyWith(color: Colors.white),
+              ),
             ),
             if (showArrow) ...[
               const SizedBox(width: 8),
@@ -167,6 +171,8 @@ class BfcDemoTag extends StatelessWidget {
       ),
       child: Text(
         'DEMO MENU • ILLUSTRATIVE PKR',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
         style: Theme.of(context).textTheme.labelSmall
             ?.copyWith(color: BfcColors.orange, fontWeight: FontWeight.w700),
       ),
@@ -589,7 +595,9 @@ class BfcOfferPromoCard extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(height: 4),
-                    Row(
+                    Wrap(
+                      spacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         Text(
                           formatPkr(offer.discountedPricePkr),
@@ -599,7 +607,6 @@ class BfcOfferPromoCard extends StatelessWidget {
                                 fontWeight: FontWeight.w800,
                               ),
                         ),
-                        const SizedBox(width: 8),
                         Text(
                           formatPkr(offer.originalPricePkr),
                           style: Theme.of(context).textTheme.bodyMedium
@@ -746,6 +753,7 @@ class _NavItem extends StatelessWidget {
       );
     }
     return Column(
+      mainAxisSize: MainAxisSize.min,
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
         Container(

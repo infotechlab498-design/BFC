@@ -8,6 +8,7 @@ class _FakePlaceSearch extends PlaceSearchService {
   Future<List<PlaceSuggestion>> suggest(
     String query, {
     String city = '',
+    String hint = '',
   }) async {
     return const [
       PlaceSuggestion(
@@ -48,6 +49,51 @@ void main() {
     expect(suggestions.first.label, contains('Rawalpindi'));
   });
 
+  test('nominatim suggestions keep Chaklala Scheme 3 coordinates', () {
+    const body = '''
+[
+  {
+    "lat": "33.5878597",
+    "lon": "73.0872416",
+    "name": "Chaklala Scheme 3",
+    "display_name": "Chaklala Scheme 3, Rawalpindi, Punjab, Pakistan",
+    "address": {
+      "suburb": "Chaklala Scheme 3",
+      "city": "Rawalpindi",
+      "state": "Punjab"
+    }
+  }
+]
+''';
+    final suggestions = parseNominatimSuggestions(body);
+    expect(suggestions, hasLength(1));
+    expect(suggestions.first.name, 'Chaklala Scheme 3');
+    expect(suggestions.first.city, 'Rawalpindi');
+    expect(suggestions.first.latitude, 33.5878597);
+    expect(suggestions.first.longitude, 73.0872416);
+  });
+
+  test('google geocode suggestions keep the formatted address', () {
+    const body = '''
+{
+  "status": "OK",
+  "results": [
+    {
+      "formatted_address": "Chaklala Scheme 3, Rawalpindi, Pakistan",
+      "geometry": { "location": { "lat": 33.58786, "lng": 73.08724 } },
+      "address_components": [
+        { "long_name": "Rawalpindi", "types": ["locality"] }
+      ]
+    }
+  ]
+}
+''';
+    final suggestions = parseGoogleGeocodeSuggestions(body);
+    expect(suggestions, hasLength(1));
+    expect(suggestions.first.city, 'Rawalpindi');
+    expect(suggestions.first.latitude, 33.58786);
+  });
+
   test('city cleanup drops municipal prefixes', () {
     expect(cleanPlaceCity('Metropolitan Corporation Rawalpindi'), 'Rawalpindi');
     expect(cleanPlaceCity('Quetta City Tehsil'), 'Quetta City');
@@ -61,6 +107,20 @@ void main() {
     expect(
       placeSearchQuery('Satellite Town Rawalpindi', 'Rawalpindi'),
       'Satellite Town Rawalpindi',
+    );
+  });
+
+  test('messy shop queries expand to Chaklala Scheme 3', () {
+    final queries = placeSearchQueries(
+      'my scheme Scheme, Rawalpindi, 46210, Pakistan',
+      city: 'Rawalpindi',
+      hint: 'scheme 3',
+    );
+    expect(queries, contains('Chaklala Scheme 3 Rawalpindi'));
+    expect(queries.first, 'scheme 3 Rawalpindi');
+    expect(
+      normalizePlaceQuery('my scheme Scheme, Rawalpindi, 46210, Pakistan'),
+      'scheme Rawalpindi Pakistan',
     );
   });
 
@@ -85,6 +145,54 @@ void main() {
     ], 'Rawalpindi');
     expect(ranked.first.city, 'Rawalpindi');
     expect(ranked.last.city, 'Quetta City');
+  });
+
+  test('scheme 3 hint prefers Chaklala over a similarly named scheme', () {
+    const other = PlaceSuggestion(
+      label: 'Defense Housing Scheme Chakra, Rawalpindi',
+      name: 'Defense Housing Scheme Chakra',
+      city: 'Rawalpindi',
+      latitude: 33.52,
+      longitude: 73.10,
+    );
+    const chaklala = PlaceSuggestion(
+      label: 'Chaklala Scheme 3, Rawalpindi',
+      name: 'Chaklala Scheme 3',
+      city: 'Rawalpindi',
+      latitude: 33.58786,
+      longitude: 73.08724,
+    );
+    final ranked = rankPlaceSuggestions(
+      const [other, chaklala],
+      'Rawalpindi',
+      hint: 'scheme 3',
+      query: 'my scheme Scheme, Rawalpindi, 46210, Pakistan',
+    );
+    expect(ranked.first.name, 'Chaklala Scheme 3');
+  });
+
+  test('exact Chaklala Scheme 3 ranks above nearby scheme 3 shops', () {
+    const commercial = PlaceSuggestion(
+      label: 'Commercial Market Scheme 3, Chaklala Scheme 3, Chaklala Cantonment',
+      name: 'Commercial Market Scheme 3',
+      city: 'Chaklala Cantonment',
+      latitude: 33.58574,
+      longitude: 73.08873,
+    );
+    const chaklala = PlaceSuggestion(
+      label: 'Chaklala Scheme 3, Chaklala Cantonment, Punjab',
+      name: 'Chaklala Scheme 3',
+      city: 'Chaklala Cantonment',
+      latitude: 33.58786,
+      longitude: 73.08724,
+    );
+    final ranked = rankPlaceSuggestions(
+      const [commercial, chaklala],
+      'Rawalpindi',
+      hint: 'scheme 3',
+      query: 'my scheme Scheme, Rawalpindi, 46210, Pakistan',
+    );
+    expect(ranked.first.name, 'Chaklala Scheme 3');
   });
 
   testWidgets(

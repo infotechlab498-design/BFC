@@ -413,13 +413,17 @@ class _MerchantProductDialogState extends State<_MerchantProductDialog> {
       title: _title.text,
       category: _category,
     );
-    final wide = MediaQuery.sizeOf(context).width >= 860;
+    final size = MediaQuery.sizeOf(context);
+    final wide = size.width >= 860 && size.height >= 420;
     return Dialog(
-      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+      insetPadding: EdgeInsets.symmetric(
+        horizontal: 16,
+        vertical: size.height < 500 ? 12 : 24,
+      ),
       child: ConstrainedBox(
         constraints: BoxConstraints(
-          maxWidth: wide ? 980 : 520,
-          maxHeight: MediaQuery.sizeOf(context).height * 0.9,
+          maxWidth: wide ? 980 : math.min(520, size.width - 24),
+          maxHeight: size.height * (size.height < 500 ? 0.94 : 0.9),
         ),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
@@ -438,7 +442,10 @@ class _MerchantProductDialogState extends State<_MerchantProductDialog> {
                         children: [
                           Expanded(child: _form(suggestions)),
                           const SizedBox(width: 16),
-                          SizedBox(width: 320, child: _preview()),
+                          SizedBox(
+                            width: math.min(320, size.width * 0.34),
+                            child: _preview(),
+                          ),
                         ],
                       )
                     : ListView(
@@ -454,14 +461,15 @@ class _MerchantProductDialogState extends State<_MerchantProductDialog> {
                 Text(_error!, style: const TextStyle(color: BfcColors.red)),
               ],
               const SizedBox(height: 8),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
+              Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 8,
+                runSpacing: 8,
                 children: [
                   TextButton(
                     onPressed: () => Navigator.pop(context),
                     child: const Text('Cancel'),
                   ),
-                  const SizedBox(width: 8),
                   FilledButton(
                     onPressed: _submit,
                     child: const Text('Submit for approval'),

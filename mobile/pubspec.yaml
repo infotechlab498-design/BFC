@@ -85,6 +85,7 @@ flutter:
     - assets/branding/
     - assets/config/
     - assets/sounds/
+    - assets/payments/
   fonts:
     - family: Manrope
       fonts:

@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/branding/bfc_brand.dart';
 import '../../core/theme/bfc_colors.dart';
+import '../../core/theme/bfc_responsive.dart';
 import '../../state/app_controller.dart';
 
 class OnboardingScreen extends ConsumerStatefulWidget {
@@ -47,16 +48,23 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   @override
   Widget build(BuildContext context) {
     final last = _page == _pages.length - 1;
+    final resp = BfcResponsive.fromContext(context);
+    final logoHeight = resp.isShort ? 56.0 : 118.0;
     return Scaffold(
       backgroundColor: BfcColors.white,
       body: SafeArea(
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(24, 12, 24, 20),
+          padding: EdgeInsets.fromLTRB(
+            resp.horizontalPadding + 10,
+            12,
+            resp.horizontalPadding + 10,
+            20,
+          ),
           child: Column(
             children: [
               Row(
                 children: [
-                  const BfcLogo(height: 36),
+                  BfcLogo(height: resp.isShort ? 28 : 36),
                   const Spacer(),
                   TextButton(onPressed: _finish, child: const Text('Skip')),
                 ],
@@ -69,63 +77,76 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                   onPageChanged: (index) => setState(() => _page = index),
                   itemBuilder: (context, index) {
                     final page = _pages[index];
-                    return Column(
-                      children: [
-                        const Spacer(),
-                        Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 20,
-                            vertical: 28,
-                          ),
-                          decoration: BoxDecoration(
-                            color: BfcColors.background,
-                            borderRadius: BorderRadius.circular(28),
-                            border: Border.all(color: BfcColors.border),
-                          ),
-                          child: Column(
-                            children: [
-                              const BfcLogo(height: 118),
-                              const SizedBox(height: 28),
-                              Container(
-                                width: 64,
-                                height: 64,
-                                decoration: const BoxDecoration(
-                                  color: BfcColors.redSoft,
-                                  shape: BoxShape.circle,
+                    return LayoutBuilder(
+                      builder: (context, constraints) {
+                        return SingleChildScrollView(
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              minHeight: constraints.maxHeight,
+                            ),
+                            child: Center(
+                              child: ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  maxWidth: resp.contentMaxWidth ?? 560,
                                 ),
-                                child: Icon(
-                                  page.icon,
-                                  color: BfcColors.red,
-                                  size: 32,
+                                child: Container(
+                                  width: double.infinity,
+                                  padding: EdgeInsets.symmetric(
+                                    horizontal: 20,
+                                    vertical: resp.isShort ? 16 : 28,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: BfcColors.background,
+                                    borderRadius: BorderRadius.circular(28),
+                                    border: Border.all(color: BfcColors.border),
+                                  ),
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      BfcLogo(height: logoHeight),
+                                      SizedBox(height: resp.isShort ? 12 : 28),
+                                      Container(
+                                        width: resp.isShort ? 48 : 64,
+                                        height: resp.isShort ? 48 : 64,
+                                        decoration: const BoxDecoration(
+                                          color: BfcColors.redSoft,
+                                          shape: BoxShape.circle,
+                                        ),
+                                        child: Icon(
+                                          page.icon,
+                                          color: BfcColors.red,
+                                          size: resp.isShort ? 24 : 32,
+                                        ),
+                                      ),
+                                      SizedBox(height: resp.isShort ? 12 : 20),
+                                      Text(
+                                        page.title,
+                                        textAlign: TextAlign.center,
+                                        style: TextStyle(
+                                          fontFamily: 'Manrope',
+                                          fontSize: resp.isShort ? 22 : 26,
+                                          fontWeight: FontWeight.w800,
+                                          color: BfcColors.ink,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 10),
+                                      Text(
+                                        page.body,
+                                        textAlign: TextAlign.center,
+                                        style: const TextStyle(
+                                          color: BfcColors.mutedText,
+                                          height: 1.45,
+                                          fontSize: 15,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
                               ),
-                              const SizedBox(height: 20),
-                              Text(
-                                page.title,
-                                textAlign: TextAlign.center,
-                                style: const TextStyle(
-                                  fontFamily: 'Manrope',
-                                  fontSize: 26,
-                                  fontWeight: FontWeight.w800,
-                                  color: BfcColors.ink,
-                                ),
-                              ),
-                              const SizedBox(height: 10),
-                              Text(
-                                page.body,
-                                textAlign: TextAlign.center,
-                                style: const TextStyle(
-                                  color: BfcColors.mutedText,
-                                  height: 1.45,
-                                  fontSize: 15,
-                                ),
-                              ),
-                            ],
+                            ),
                           ),
-                        ),
-                        const Spacer(),
-                      ],
+                        );
+                      },
                     );
                   },
                 ),

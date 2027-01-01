@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/theme/bfc_colors.dart';
+import '../../core/theme/bfc_responsive.dart';
 import '../../state/app_controller.dart';
 
 class MerchantAvailabilityScreen extends ConsumerStatefulWidget {
@@ -108,6 +109,7 @@ class _MerchantAvailabilityScreenState
   Widget build(BuildContext context) {
     final profile = ref.watch(appControllerProvider).merchantProfile;
     final locked = profile == null || !profile.isApproved;
+    final resp = BfcResponsive.fromContext(context);
     return Scaffold(
       backgroundColor: BfcColors.background,
       body: Column(
@@ -163,7 +165,14 @@ class _MerchantAvailabilityScreenState
             child: AbsorbPointer(
               absorbing: locked,
               child: ListView(
-                padding: const EdgeInsets.all(16),
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
+                padding: EdgeInsets.fromLTRB(
+                  resp.horizontalPadding,
+                  16,
+                  resp.horizontalPadding,
+                  16 + MediaQuery.viewInsetsOf(context).bottom,
+                ),
                 children: [
                   SwitchListTile(
                     title: Text(
@@ -233,27 +242,45 @@ class _MerchantAvailabilityScreenState
                               ],
                             ),
                             if (!_closed[i])
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: TextField(
-                                      controller: _opens[i],
-                                      decoration: const InputDecoration(
-                                        labelText: 'Opens At (HH:mm)',
-                                      ),
+                              resp.isCompactWidth
+                                  ? Column(
+                                      children: [
+                                        TextField(
+                                          controller: _opens[i],
+                                          decoration: const InputDecoration(
+                                            labelText: 'Opens At (HH:mm)',
+                                          ),
+                                        ),
+                                        const SizedBox(height: 8),
+                                        TextField(
+                                          controller: _closes[i],
+                                          decoration: const InputDecoration(
+                                            labelText: 'Closes At (HH:mm)',
+                                          ),
+                                        ),
+                                      ],
+                                    )
+                                  : Row(
+                                      children: [
+                                        Expanded(
+                                          child: TextField(
+                                            controller: _opens[i],
+                                            decoration: const InputDecoration(
+                                              labelText: 'Opens At (HH:mm)',
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: TextField(
+                                            controller: _closes[i],
+                                            decoration: const InputDecoration(
+                                              labelText: 'Closes At (HH:mm)',
+                                            ),
+                                          ),
+                                        ),
+                                      ],
                                     ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: TextField(
-                                      controller: _closes[i],
-                                      decoration: const InputDecoration(
-                                        labelText: 'Closes At (HH:mm)',
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
                           ],
                         ),
                       ),

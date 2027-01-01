@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
+import '../../core/errors/user_facing_error.dart';
 import '../../core/theme/bfc_colors.dart';
+import '../../core/theme/bfc_responsive.dart';
 import '../../core/utils/formatters.dart';
 import 'admin_json.dart';
 
@@ -272,6 +274,7 @@ class AdminRecordCard extends StatelessWidget {
     required this.subtitle,
     this.status,
     this.actions = const [],
+    this.leading,
     this.trailing,
     this.onTap,
   });
@@ -280,6 +283,7 @@ class AdminRecordCard extends StatelessWidget {
   final String subtitle;
   final String? status;
   final List<Widget> actions;
+  final Widget? leading;
   final Widget? trailing;
   final VoidCallback? onTap;
 
@@ -297,6 +301,7 @@ class AdminRecordCard extends StatelessWidget {
             children: [
               Row(
                 children: [
+                  ?leading,
                   Expanded(
                     child: Text(
                       title,
@@ -752,7 +757,7 @@ class _AdminFormDialogState extends State<_AdminFormDialog> {
     return AlertDialog(
       title: Text(widget.title),
       content: SizedBox(
-        width: 420,
+        width: BfcResponsive.clampDialogWidth(context, 420),
         child: ConstrainedBox(
           constraints: BoxConstraints(
             maxHeight: MediaQuery.sizeOf(context).height * 0.62,
@@ -911,7 +916,7 @@ Future<void> runAdminAction(
     }
   } catch (error) {
     if (context.mounted) {
-      showAdminSnack(context, '$error');
+      showAdminSnack(context, userFacingError(error));
     }
   }
 }

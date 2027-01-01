@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/routing/auth_redirect.dart';
 import '../../core/theme/bfc_colors.dart';
+import '../../core/theme/bfc_responsive.dart';
 import '../../core/widgets/bfc_common_components.dart';
 import '../../core/widgets/bfc_food_art.dart';
 import '../../domain/models/bfc_models.dart';
@@ -86,13 +87,18 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(appControllerProvider);
+    final resp = BfcResponsive.fromContext(context);
     return Scaffold(
       backgroundColor: BfcColors.background,
       body: ListView(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.viewInsetsOf(context).bottom,
+        ),
         children: [
           Container(
             width: double.infinity,
-            padding: const EdgeInsets.fromLTRB(10, 10, 10, 16),
+            padding: EdgeInsets.fromLTRB(10, 10, 10, resp.isShort ? 10 : 16),
             decoration: const BoxDecoration(
               gradient: LinearGradient(
                 begin: Alignment.topCenter,
@@ -118,27 +124,34 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                       icon: const Icon(Icons.arrow_back, color: Colors.white),
                     ),
                   ),
-                  const BfcBrandMark(iconSize: 38, taglineVisible: false),
+                  BfcBrandMark(
+                    iconSize: resp.isShort ? 28 : 38,
+                    taglineVisible: false,
+                  ),
                   const SizedBox(height: 4),
-                  const Text(
+                  Text(
                     'Welcome to BFC',
                     style: TextStyle(
                       color: Colors.white,
-                      fontSize: 24,
+                      fontSize: resp.isShort ? 20 : 24,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
                   Text(
                     state.pendingCheckoutAfterAuth
                         ? 'Sign in or create an account to complete your order'
-                        : 'Fast ordering across Pakistan • BFCpak.com',
+                        : 'Fast ordering across Pakistan',
                     style: const TextStyle(color: Colors.white),
                   ),
                 ],
               ),
             ),
           ),
-          Padding(
+          Align(
+            alignment: Alignment.topCenter,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 520),
+              child: Padding(
             padding: const EdgeInsets.fromLTRB(14, 14, 14, 24),
             child: Column(
               children: [
@@ -323,6 +336,8 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                   ),
                 ),
               ],
+            ),
+          ),
             ),
           ),
         ],

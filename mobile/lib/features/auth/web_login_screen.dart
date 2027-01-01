@@ -105,7 +105,9 @@ class _WebLoginScreenState extends ConsumerState<WebLoginScreen> {
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(appControllerProvider);
-    final wide = MediaQuery.sizeOf(context).width >= 900;
+    final size = MediaQuery.sizeOf(context);
+    final wide = size.width >= 900 && size.height >= 480;
+    final brandHeight = size.height < 500 ? 96.0 : 168.0;
 
     return Scaffold(
       backgroundColor: BfcColors.background,
@@ -119,8 +121,15 @@ class _WebLoginScreenState extends ConsumerState<WebLoginScreen> {
               ],
             )
           : ListView(
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              padding: EdgeInsets.only(
+                bottom: MediaQuery.viewInsetsOf(context).bottom,
+              ),
               children: [
-                const SizedBox(height: 168, child: _BrandPanel(compact: true)),
+                SizedBox(
+                  height: brandHeight,
+                  child: const _BrandPanel(compact: true),
+                ),
                 _LoginCard(form: _form(state)),
               ],
             ),
@@ -320,16 +329,6 @@ class _BrandPanel extends StatelessWidget {
           if (!compact) ...[
             const SizedBox(height: 28),
             const Text(
-              'BFCpak.com',
-              style: TextStyle(
-                color: Colors.white,
-                fontFamily: 'Manrope',
-                fontSize: 36,
-                fontWeight: FontWeight.w800,
-              ),
-            ),
-            const SizedBox(height: 10),
-            const Text(
               'Sign in to order food, manage a kitchen, deliver orders, or open the Super Admin dashboard.',
               style: TextStyle(color: Colors.white, fontSize: 16, height: 1.45),
             ),
@@ -350,7 +349,9 @@ class _LoginCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final card = Center(
       child: Padding(
-        padding: const EdgeInsets.all(24),
+        padding: EdgeInsets.all(
+          MediaQuery.sizeOf(context).height < 500 ? 12 : 24,
+        ),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 460),
           child: Material(
